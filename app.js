@@ -1,0 +1,453 @@
+import { ConvexClient } from "https://esm.sh/convex@1.17.4/browser";
+import { anyApi } from "https://esm.sh/convex@1.17.4/server";
+import { CONVEX_URL } from "./config.js";
+
+const api = anyApi;
+const root = document.getElementById("app");
+const fmt = (n) => Number(n).toLocaleString("ar-EG", { useGrouping: false });
+
+/* ---------- أدوات صغيرة ---------- */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const k in attrs) {
+      const v = attrs[k];
+      if (k === "class") el.className = v;
+      else if (k === "text") el.textContent = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "checked" || k === "value" || k === "hidden") el[k] = v;
+      else if (v === true) el.setAttribute(k, "");
+      else if (v !== false && v != null) el.setAttribute(k, v);
+    }
+  }
+  for (const c of kids) {
+    if (c == null || c === false) continue;
+    el.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  return el;
+}
+const norm = (s) => s.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+function parseTasks(text) {
+  const ok = [], bad = [];
+  text.split(/\r?\n/).forEach((line) => {
+    const raw = line.trim();
+    if (!raw) return;
+    const m = norm(raw).match(/^(.*?)[\s\-–—:،,|=]*(\d{1,4})\s*(?:درجة|درجات|نقطة|نقاط|نقط)?\s*$/);
+    if (!m || !raw.slice(0, m[1].length).trim()) bad.push(raw);
+    else ok.push({ title: raw.slice(0, m[1].length).trim(), points: parseInt(m[2], 10) });
+  });
+  return { ok, bad };
+}
+function toLocalInput(ms) {
+  if (!ms) return "";
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+}
+function cdText(dl) {
+  if (!dl) return "لسه ما اتحددش";
+  const ms = dl - Date.now();
+  if (ms <= 0) return "المسابقة خلصت";
+  const d = Math.floor(ms / 864e5), hh = Math.floor((ms % 864e5) / 36e5), m = Math.floor((ms % 36e5) / 6e4);
+  return `${fmt(d)} يوم و${fmt(hh)} ساعة و${fmt(m)} دقيقة`;
+}
+function ago(at) {
+  const s = Math.max(0, (Date.now() - at) / 1000);
+  if (s < 90) return "دلوقتي";
+  const m = Math.round(s / 60);
+  if (m < 60) return `من ${fmt(m)} دقيقة`;
+  const hr = Math.round(m / 60);
+  if (hr < 24) return `من ${fmt(hr)} ساعة`;
+  return `من ${fmt(Math.round(hr / 24))} يوم`;
+}
+const todayAr = () => new Date().toLocaleDateString("ar-EG", { day: "numeric", month: "long", year: "numeric" });
+function errMsg(e) {
+  return e && typeof e.data === "string" ? e.data : "حصلت مشكلة، جرّب تاني";
+}
+function toast(msg, bad) {
+  const t = h("div", { class: "toast" + (bad ? " bad" : ""), role: "status", text: msg });
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3200);
+}
+
+/* ---------- الحالة ---------- */
+let client = null, data = null, loadErr = false;
+let session = null;
+try { session = JSON.parse(localStorage.getItem("lb_session") || "null"); } catch (e) { session = null; }
+let role, servantCode = null;
+let tab = "confirm", sel = null, loginError = "", presentIdx = -1;
+const open = new Set();
+const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "" };
+let unsubRole = null, unsubCode = null, pending = false;
+
+const saveSession = () => {
+  try {
+    if (session) localStorage.setItem("lb_session", JSON.stringify(session));
+    else localStorage.removeItem("lb_session");
+  } catch (e) { /* مش مشكلة */ }
+};
+const isAdminRoute = () => location.hash.startsWith("#/admin");
+
+async function call(fn, args, okMsg) {
+  try {
+    await client.mutation(fn, args);
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (e) {
+    toast(errMsg(e), true);
+    return false;
+  }
+}
+
+function watchRole() {
+  if (unsubRole) unsubRole();
+  if (unsubCode) unsubCode();
+  unsubRole = unsubCode = null;
+  servantCode = null;
+  if (!session) { role = null; return; }
+  role = undefined;
+  unsubRole = client.onUpdate(api.board.role, { code: session.code }, (r) => {
+    role = r;
+    if (r === null) { loginError = "الكود مش صح"; session = null; saveSession(); }
+    if (r === "admin" && !unsubCode) {
+      unsubCode = client.onUpdate(api.admin.servantCode, { code: session.code }, (c) => { servantCode = c; scheduleRender(); }, () => {});
+    }
+    scheduleRender();
+  }, () => {});
+}
+
+function ranked() {
+  return [...data.players].sort((a, b) => b.score - a.score || a.lastAt - b.lastAt || a.name.localeCompare(b.name, "ar"));
+}
+
+/* ---------- الأجزاء المشتركة ---------- */
+function header(sub, extra) {
+  return h("header", { class: "hero" }, h("div", { class: "hero-in" },
+    h("img", { class: "logo", src: "logo.png", alt: "أيقونة الآباء القديسين" }),
+    h("div", { class: "grow" }, h("h1", { text: "أسرة أبطال الإيمان" }), h("p", { text: sub })),
+    extra));
+}
+function strip(d) {
+  const s = d.settings;
+  return h("section", { class: "strip" },
+    h("div", { class: "tile prize" }, h("small", { text: "الجايزة" }), h("b", { text: s.prize })),
+    h("div", { class: "tile" }, h("small", { text: "الوقت المتبقي" }), h("b", { class: "cd", "data-dl": s.deadline || "", text: cdText(s.deadline) })),
+    h("div", { class: "tile" }, h("small", { text: "الحد الأدنى للفوز" }), h("b", { text: `${fmt(s.minPoints)} من ${fmt(d.total)}` })));
+}
+function winnerBanner(d, list) {
+  const s = d.settings;
+  if (!s.deadline || Date.now() < s.deadline || !list.length) return null;
+  if (list[0].score >= s.minPoints) return h("div", { class: "winner", text: `الفايز بالجايزة: ${list[0].name} 🎉` });
+  return h("div", { class: "winner", text: "المسابقة خلصت ومحدش وصل للحد الأدنى" });
+}
+function podium(list) {
+  const top = list.slice(0, 3);
+  if (!top.length) return null;
+  const order = [1, 0, 2].filter((i) => top[i]);
+  return h("div", { class: "card" }, h("h2", { text: "المراكز الأولى" }),
+    h("div", { class: "podium" }, ...order.map((i) =>
+      h("div", { class: `pod p${i + 1}` },
+        h("div", { class: "m", text: fmt(i + 1) }),
+        h("div", { class: "n", text: top[i].name }),
+        h("div", { class: "s", text: fmt(top[i].score) }),
+        h("div", { class: "b" })))));
+}
+function boardCard(d, list, editable) {
+  const total = d.total || 1, min = d.settings.minPoints;
+  const card = h("section", { class: "card" }, h("h2", { text: "الترتيب" }));
+  if (!list.length) { card.appendChild(h("div", { class: "empty", text: "لسه مفيش متسابقين." })); return card; }
+  card.appendChild(h("p", { class: "note", text: "اضغط على الاسم عشان تشوف المهام اللي خلّصها. لو نفس الدرجة، الأسبق في الوصول بيتقدّم." }));
+  list.forEach((p, i) => {
+    const ok = p.score >= min, isOpen = open.has(p.id), done = new Map(p.done.map((x) => [x.t, x.by]));
+    const head = h("button", { class: "head", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(p.id) : open.add(p.id); render(); } },
+      h("span", { class: "rank" + (i < 3 ? ` r${i + 1}` : ""), text: fmt(i + 1) }),
+      h("span", {},
+        h("span", { class: "name", text: p.name }),
+        h("span", { class: "bar" }, h("span", { class: "fill", style: `width:${Math.min(100, (p.score / total) * 100)}%` }), h("span", { class: "mark", style: `inset-inline-start:${Math.min(100, (min / total) * 100)}%` })),
+        h("span", { class: "status" + (ok ? " ok" : ""), text: ok ? "وصل للحد الأدنى وبيتنافس على الجايزة" : `ناقصه ${fmt(min - p.score)} درجة للحد الأدنى` })),
+      h("span", { class: "score" }, h("b", { text: fmt(p.score) }), h("span", { text: `من ${fmt(total)}` })));
+    const row = h("div", { class: "row" }, head);
+    if (isOpen) {
+      row.appendChild(h("div", { class: "detail" }, ...d.tasks.map((t) => {
+        const by = done.get(t.id);
+        return h("div", { class: "t" }, h("span", { class: "mk" + (by !== undefined ? " on" : ""), text: by !== undefined ? "✓" : "" }),
+          h("span", { class: by !== undefined ? "" : "miss", text: t.title + (by ? ` (أكّدها ${by})` : "") }), h("span", { class: "pts", text: fmt(t.points) }));
+      })));
+    }
+    card.appendChild(row);
+  });
+  return card;
+}
+function tasksCard(d) {
+  const ol = h("ol", { class: "tasks" }, ...d.tasks.map((t) =>
+    h("li", {}, h("span", { class: "tt" }, t.title, h("small", { text: `خلّصها ${fmt(t.doneCount)} من ${fmt(d.players.length)}` })), h("span", { class: "pill", text: fmt(t.points) }))));
+  return h("section", { class: "card" }, h("h2", { text: "المهام والدرجات" }), d.tasks.length ? ol : h("div", { class: "empty", text: "لسه مفيش مهام." }));
+}
+function feedCard(d) {
+  const c = h("section", { class: "card" }, h("h2", { text: "آخر الأخبار" }));
+  if (!d.feed.length) c.appendChild(h("div", { class: "empty", text: "لسه مفيش أخبار." }));
+  d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
+  return c;
+}
+function mainBoard(d) {
+  const list = ranked();
+  return [strip(d), winnerBanner(d, list),
+    h("div", { class: "cols" }, h("div", { class: "stack" }, podium(list), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), feedCard(d)))];
+}
+function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
+
+/* ---------- الصفحة العامة ---------- */
+function publicView() {
+  const wrap = h("div", {});
+  wrap.appendChild(header("لوحة الصدارة", h("div", { class: "live" }, h("i"), "بيتحدّث مباشرة")));
+  const main = h("main");
+  if (loadErr && !data) main.appendChild(stateCard("مش قادر يتصل بالسيرفر. اتأكد من النت وحدّث الصفحة."));
+  else if (!data) main.appendChild(stateCard("بيحمّل…"));
+  else if (!data.settings) main.appendChild(stateCard("المسابقة لسه ما اتجهّزتش."));
+  else mainBoard(data).forEach((x) => x && main.appendChild(x));
+  wrap.appendChild(main);
+  return wrap;
+}
+
+/* ---------- الخدام والمسئول ---------- */
+function loginView() {
+  const nm = h("input", { id: "nm", type: "text", autocomplete: "name", required: true, placeholder: "مثلاً: مستر مراد" });
+  const cd = h("input", { id: "cd", type: "password", autocomplete: "off", required: true });
+  const form = h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    session = { name: nm.value.trim(), code: cd.value.trim() };
+    if (!session.name || !session.code) return;
+    loginError = ""; saveSession(); watchRole(); render();
+  } },
+    h("label", { for: "nm", text: "اسمك" }), nm,
+    h("label", { for: "cd", text: "الكود" }), cd,
+    loginError ? h("p", { class: "err", role: "alert", text: loginError }) : null,
+    h("button", { class: "btn primary", type: "submit", text: "دخول" }));
+  return h("div", { class: "card narrow" }, h("h2", { text: "دخول الخدام" }), form);
+}
+function whoBar() {
+  return h("div", { class: "who-bar" },
+    h("div", { class: "grow" }, h("b", { text: session.name }), ` · ${role === "admin" ? "مسئول" : "خادم"}`),
+    h("button", { class: "btn small", type: "button", text: "خروج", onclick: () => { session = null; saveSession(); watchRole(); render(); } }));
+}
+function tabsBar() {
+  const tabs = [["confirm", "تأكيد المهام"]];
+  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["players", "المتسابقين"], ["present", "العرض والتحميل"]);
+  return h("div", { class: "tabs", role: "tablist" }, ...tabs.map(([k, label]) =>
+    h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(tab === k), text: label, onclick: () => { tab = k; render(); } })));
+}
+function confirmTab(d) {
+  const players = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  if (sel && !players.find((p) => p.id === sel)) sel = null;
+  const list = h("div", { class: "plist" }, ...players.map((p) =>
+    h("button", { class: "pbtn" + (p.id === sel ? " on" : ""), type: "button", "data-n": p.name, onclick: () => { sel = p.id; render(); } }, h("span", { text: p.name }), h("span", { text: `${fmt(p.score)} درجة` }))));
+  const search = h("input", { type: "search", placeholder: "دوّر على اسم المخدوم", "aria-label": "بحث عن مخدوم", oninput: (e) => {
+    const q = e.target.value.trim();
+    for (const b of list.children) b.hidden = !!q && !b.dataset.n.includes(q);
+  } });
+  const card = h("section", { class: "card" }, h("h2", { text: "١. اختار المخدوم" }), h("div", { class: "form" }, search), players.length ? list : h("div", { class: "empty", text: "لسه مفيش متسابقين. المسئول بيضيفهم." }));
+  const out = [card];
+  const p = players.find((x) => x.id === sel);
+  if (p) {
+    const done = new Map(p.done.map((x) => [x.t, x.by]));
+    out.push(h("section", { class: "card" }, h("h2", { text: `٢. مهام ${p.name}` }),
+      ...d.tasks.map((t) => {
+        const by = done.get(t.id), on = by !== undefined;
+        return h("label", { class: "chk" },
+          h("input", { type: "checkbox", checked: on, onchange: (e) => call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: e.target.checked }, e.target.checked ? "اتأكدت ✓" : "اتلغت") }),
+          h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
+      })));
+  }
+  return out;
+}
+function tasksTab(d) {
+  const text = draft.tasks ?? d.tasks.map((t) => `${t.title} - ${fmt(t.points)}`).join("\n");
+  const ta = h("textarea", { id: "tl", dir: "rtl", value: text, oninput: (e) => { draft.tasks = e.target.value; } });
+  const warn = h("p", { class: "err", role: "status" });
+  const form = h("div", { class: "form" },
+    h("label", { for: "tl", text: "كل مهمة في سطر والدرجة في آخره" }), ta,
+    h("p", { class: "hint", text: "مثال: قداس ٣٠ هاتور - ١٥. المهمة اللي بنفس العنوان بتفضل بتأكيداتها، والمهمة اللي تتشال بتتمسح تأكيداتها." }), warn,
+    h("div", {}, h("button", { class: "btn primary", type: "button", text: "حفظ المهام", onclick: async () => {
+      const res = parseTasks(ta.value);
+      if (res.bad.length) warn.textContent = "السطور دي مفيهاش درجة في آخرها واتتجاهلت: " + res.bad.join(" | ");
+      if (!res.ok.length) { warn.textContent = "اكتب مهمة واحدة على الأقل ودرجتها في آخر السطر."; return; }
+      if (await call(api.admin.saveTasks, { code: session.code, items: res.ok }, "اتحفظت المهام")) draft.tasks = null;
+    } })),
+    d.tasks.length ? null : h("div", {}, h("button", { class: "btn gold", type: "button", text: "ابدأ بالمهام الـ ١٢ الجاهزة", onclick: () => call(api.admin.seedDefaults, { code: session.code }, "اتجهّزت المهام") })));
+  return [h("section", { class: "card" }, h("h2", { text: "المهام والدرجات" }), form)];
+}
+function settingsTab(d) {
+  const s = d.settings || { prize: "", minPoints: 160, deadline: null };
+  const prize = h("input", { id: "pz", type: "text", value: draft.prize ?? s.prize, oninput: (e) => { draft.prize = e.target.value; } });
+  const dl = h("input", { id: "dl", type: "datetime-local", value: draft.deadline ?? toLocalInput(s.deadline), oninput: (e) => { draft.deadline = e.target.value; } });
+  const mn = h("input", { id: "mn", type: "number", min: "0", value: String(draft.min ?? s.minPoints), oninput: (e) => { draft.min = e.target.value; } });
+  const nc = h("input", { id: "nc", type: "text", value: draft.newCode, placeholder: "كود جديد للخدام", oninput: (e) => { draft.newCode = e.target.value; } });
+  return [
+    h("section", { class: "card" }, h("h2", { text: "الجايزة والوقت" }), h("div", { class: "form" },
+      h("label", { for: "pz", text: "اسم الجايزة" }), prize,
+      h("div", { class: "two" }, h("div", {}, h("label", { for: "dl", text: "الوقت النهائي" }), dl), h("div", {}, h("label", { for: "mn", text: "الحد الأدنى للفوز" }), mn)),
+      h("div", {}, h("button", { class: "btn primary", type: "button", text: "حفظ الإعدادات", onclick: async () => {
+        const ms = dl.value ? new Date(dl.value).getTime() : null;
+        if (await call(api.admin.saveSettings, { code: session.code, prize: prize.value, minPoints: Number(mn.value) || 0, deadline: ms }, "اتحفظت الإعدادات")) { draft.prize = draft.deadline = draft.min = null; }
+      } })))),
+    h("section", { class: "card" }, h("h2", { text: "كود الخدام" }), h("div", { class: "form" },
+      h("p", { class: "hint", text: "الخدام بيدخلوا من اللينك ده بالكود ده، وبيقدروا يأكّدوا المهام بس." }),
+      h("div", {}, servantCode ? h("span", { class: "code", text: servantCode }) : h("span", { class: "hint", text: "لسه ما اتحددش. اضغط «ابدأ بالمهام الجاهزة» من تبويب المهام، أو اكتب كود تحت." })),
+      nc,
+      h("div", { class: "two" },
+        h("button", { class: "btn primary", type: "button", text: "غيّر الكود", onclick: async () => { if (!nc.value.trim()) { toast("اكتب الكود الجديد الأول", true); return; } if (await call(api.admin.setServantCode, { code: session.code, newCode: nc.value }, "اتغيّر الكود")) draft.newCode = ""; } }),
+        h("button", { class: "btn", type: "button", text: "كود عشوائي", onclick: () => call(api.admin.setServantCode, { code: session.code, newCode: "" }, "اتعمل كود جديد") })))),
+  ];
+}
+function playersTab(d) {
+  const inp = h("input", { id: "pn", type: "text", value: draft.pname, placeholder: "اسم المتسابق", oninput: (e) => { draft.pname = e.target.value; } });
+  const add = async () => { if (!inp.value.trim()) return; if (await call(api.admin.addPlayer, { code: session.code, name: inp.value }, "اتضاف")) { draft.pname = ""; inp.value = ""; } };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  const names = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  return [h("section", { class: "card" }, h("h2", { text: "المتسابقين" }),
+    h("div", { class: "form" }, h("label", { for: "pn", text: "إضافة متسابق" }), inp, h("div", {}, h("button", { class: "btn primary", type: "button", text: "إضافة", onclick: add }))),
+    ...names.map((p) => h("div", { class: "srow" }, h("span", { class: "grow", text: p.name }), h("span", { class: "hint", text: `${fmt(p.score)} درجة` }),
+      h("button", { class: "btn danger small", type: "button", text: "حذف", onclick: async () => { if (confirm(`تحذف ${p.name} وكل تأكيداته؟`)) { open.delete(p.id); await call(api.admin.removePlayer, { code: session.code, playerId: p.id }, "اتحذف"); } } }))))];
+}
+function presentTab() {
+  return [h("section", { class: "card" }, h("h2", { text: "العرض والتحميل" }), h("div", { class: "form" },
+    h("p", { class: "hint", text: "سلايدين: المهام، ولوحة الصدارة بآخر تحديث. نزّل الملف كل أسبوع قبل ما تعرضه." }),
+    h("button", { class: "btn gold", type: "button", text: "عرض شاشة كاملة", onclick: () => { presentIdx = 0; render(); } }),
+    h("button", { class: "btn primary", type: "button", text: "تنزيل ملف PowerPoint", onclick: () => makePptx() })))];
+}
+function adminView() {
+  const wrap = h("div", {});
+  wrap.appendChild(header("لوحة الخدام", h("a", { class: "btn", href: "#", text: "الصفحة العامة" })));
+  const main = h("main");
+  if (!session) main.appendChild(loginView());
+  else if (role === undefined || !data) main.appendChild(stateCard("بيتأكد من الكود…"));
+  else {
+    main.append(whoBar(), tabsBar());
+    const d = data;
+    const parts = tab === "confirm" || role !== "admin" ? (d.settings ? confirmTab(d) : [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من تبويب المهام.")])
+      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "players" ? playersTab(d) : presentTab();
+    parts.forEach((x) => main.appendChild(x));
+  }
+  wrap.appendChild(main);
+  return wrap;
+}
+
+/* ---------- وضع العرض ---------- */
+function presentView() {
+  const d = data, list = ranked(), s = d.settings;
+  const tasksSlide = presentIdx === 0;
+  const items = tasksSlide ? d.tasks.map((t, i) => ({ n: fmt(i + 1), t: t.title, v: fmt(t.points) })) : list.slice(0, 10).map((p, i) => ({ n: fmt(i + 1), t: p.name, v: `${fmt(p.score)} / ${fmt(d.total)}` }));
+  const size = 3.2 * Math.min(1, 12 / Math.max(items.length, 1));
+  const sub = tasksSlide ? "المهام والدرجات" : `لوحة الصدارة · ${todayAr()} · ${s.prize} · ${cdText(s.deadline)}`;
+  const body = h("div", { class: "body" }, ...(items.length ? items : [{ n: "", t: "لسه مفيش بيانات", v: "" }]).map((it) =>
+    h("div", { class: "it", style: `font-size:${size}vh` }, h("span", { class: "n", text: it.n }), h("span", { class: "t", text: it.t }), h("span", { class: "v", text: it.v }))));
+  if (!tasksSlide && list.length > 10) body.appendChild(h("div", { class: "foot", text: `و${fmt(list.length - 10)} متسابقين تانيين` }));
+  return h("div", { class: "present", role: "dialog", "aria-label": "وضع العرض" },
+    h("div", { class: "ph" }, h("img", { src: "logo.png", alt: "" }), h("div", {}, h("h2", { text: "أسرة أبطال الإيمان" }), h("div", { class: "sub", text: sub }))),
+    body,
+    h("div", { class: "foot" }, h("span", { text: `الشريحة ${fmt(presentIdx + 1)} من ٢` }),
+      h("span", {}, h("button", { type: "button", text: "السابقة", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
+        h("button", { type: "button", text: "التالية", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
+        h("button", { type: "button", text: "إغلاق", onclick: () => { presentIdx = -1; render(); } }))));
+}
+document.addEventListener("keydown", (e) => {
+  if (presentIdx < 0) return;
+  if (e.key === "Escape") presentIdx = -1;
+  else if (["ArrowLeft", "ArrowRight", " ", "Enter"].includes(e.key)) { e.preventDefault(); presentIdx = presentIdx === 0 ? 1 : 0; }
+  else return;
+  render();
+});
+
+/* ---------- ملف PowerPoint ---------- */
+async function logoData() {
+  const r = await fetch("logo.png");
+  const b = await r.blob();
+  return await new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).replace(/^data:/, "")); f.readAsDataURL(b); });
+}
+async function makePptx() {
+  if (!window.PptxGenJS) { toast("مكتبة التصدير ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
+  if (!data || !data.settings) { toast("المسابقة لسه ما اتجهّزتش", true); return; }
+  const d = data, s = d.settings, list = ranked();
+  const pptx = new window.PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE";
+  pptx.rtlMode = true;
+  const logo = await logoData().catch(() => null);
+  const C = { red: "6D0000", gold: "F0C048", cream: "FBF3DD", row: "8A1A12", deep: "4A0000" };
+  const F = "Arial";
+  const base = (slide, sub) => {
+    slide.background = { color: C.red };
+    slide.addShape(pptx.ShapeType.rect, { x: 0.15, y: 0.15, w: 13.03, h: 7.2, fill: { color: C.red, transparency: 100 }, line: { color: C.gold, width: 3 } });
+    if (logo) slide.addImage({ data: logo, x: 11.7, y: 0.4, w: 1.3, h: 1.3 });
+    slide.addText("أسرة أبطال الإيمان", { x: 3.2, y: 0.35, w: 8.3, h: 0.8, fontFace: F, fontSize: 34, bold: true, color: C.gold, align: "right", rtlMode: true });
+    slide.addText(sub, { x: 0.5, y: 1.1, w: 11, h: 0.5, fontFace: F, fontSize: 18, color: C.cream, align: "right", rtlMode: true });
+  };
+  // سلايد ١: المهام
+  const s1 = pptx.addSlide();
+  base(s1, "المهام والدرجات");
+  const n = d.tasks.length, cols = n > 12 ? 2 : 1, per = Math.ceil(n / cols) || 1;
+  const rowH = Math.min(0.46, 5.2 / per), colW = cols === 1 ? 12.0 : 6.0, fs = Math.max(11, Math.round(rowH * 38));
+  d.tasks.forEach((t, i) => {
+    const c = Math.floor(i / per), r = i % per;
+    const right = 12.7 - c * (colW + 0.3), x = right - colW, y = 1.85 + r * (rowH + 0.06);
+    s1.addShape(pptx.ShapeType.roundRect, { x, y, w: colW, h: rowH, fill: { color: C.row }, line: { color: C.gold, width: 0.75 }, rectRadius: 0.1 });
+    s1.addText(String(i + 1), { x: right - 0.55, y, w: 0.5, h: rowH, fontFace: F, fontSize: fs, bold: true, color: C.gold, align: "center", valign: "middle", rtlMode: true });
+    s1.addText(t.title, { x: x + 1.1, y, w: colW - 1.8, h: rowH, fontFace: F, fontSize: fs, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
+    s1.addText(String(t.points), { x: x + 0.1, y, w: 0.9, h: rowH, fontFace: F, fontSize: fs + 2, bold: true, color: C.gold, align: "left", valign: "middle" });
+  });
+  // سلايد ٢: لوحة الصدارة
+  const s2 = pptx.addSlide();
+  base(s2, `لوحة الصدارة · ${todayAr()} · الجايزة: ${s.prize} · ${cdText(s.deadline)}`);
+  const shown = list.slice(0, 16), m = shown.length, cols2 = m > 8 ? 2 : 1, per2 = Math.ceil(m / cols2) || 1;
+  const rh = Math.min(0.62, 5.2 / per2), w2 = cols2 === 1 ? 12.0 : 6.0, fs2 = Math.max(12, Math.round(rh * 34)), total = d.total || 1;
+  shown.forEach((p, i) => {
+    const c = Math.floor(i / per2), r = i % per2;
+    const right = 12.7 - c * (w2 + 0.3), x = right - w2, y = 1.85 + r * (rh + 0.07);
+    s2.addShape(pptx.ShapeType.roundRect, { x, y, w: w2, h: rh, fill: { color: C.row }, line: { color: C.gold, width: 0.75 }, rectRadius: 0.1 });
+    s2.addShape(pptx.ShapeType.ellipse, { x: right - 0.62, y: y + (rh - 0.46) / 2, w: 0.46, h: 0.46, fill: { color: i === 0 ? C.gold : C.red }, line: { color: C.gold, width: 1.5 } });
+    s2.addText(String(i + 1), { x: right - 0.62, y: y + (rh - 0.46) / 2, w: 0.46, h: 0.46, fontFace: F, fontSize: 14, bold: true, color: i === 0 ? C.deep : C.gold, align: "center", valign: "middle" });
+    s2.addText(p.name, { x: x + w2 * 0.58, y, w: w2 * 0.32 - 0.1, h: rh, fontFace: F, fontSize: fs2, bold: true, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
+    const bx = x + w2 * 0.17, bw = w2 * 0.38, by = y + rh / 2 - 0.09;
+    s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: bw, h: 0.18, fill: { color: C.deep }, rectRadius: 0.08 });
+    if (p.score > 0) s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: Math.max(0.12, bw * Math.min(1, p.score / total)), h: 0.18, fill: { color: C.gold }, rectRadius: 0.08 });
+    s2.addShape(pptx.ShapeType.rect, { x: bx + bw * Math.min(1, s.minPoints / total), y: by - 0.06, w: 0.03, h: 0.3, fill: { color: "FFFFFF" } });
+    s2.addText(String(p.score), { x: x + 0.1, y, w: w2 * 0.15, h: rh, fontFace: F, fontSize: fs2 + 4, bold: true, color: C.gold, align: "left", valign: "middle" });
+  });
+  if (!shown.length) s2.addText("لسه مفيش متسابقين", { x: 1, y: 3, w: 11.3, h: 1, fontFace: F, fontSize: 28, color: C.cream, align: "center" });
+  if (list.length > shown.length) s2.addText(`و${list.length - shown.length} متسابقين تانيين`, { x: 0.5, y: 7.0, w: 12.3, h: 0.3, fontFace: F, fontSize: 12, color: C.gold, align: "center", rtlMode: true });
+  s2.addText(`خط أبيض = الحد الأدنى (${s.minPoints} من ${d.total})`, { x: 0.5, y: 6.95, w: 4.5, h: 0.3, fontFace: F, fontSize: 11, color: C.cream, align: "left" });
+  const stamp = new Date().toISOString().slice(0, 10);
+  await pptx.writeFile({ fileName: `leaderboard-${stamp}.pptx` });
+  toast("نزل الملف");
+}
+
+/* ---------- الرسم ---------- */
+function tick() {
+  document.querySelectorAll(".cd").forEach((el) => { const dl = Number(el.dataset.dl) || null; el.textContent = cdText(dl); });
+}
+function render() {
+  root.textContent = "";
+  root.appendChild(isAdminRoute() ? adminView() : publicView());
+  if (presentIdx >= 0 && data && data.settings) root.appendChild(presentView());
+  tick();
+}
+function scheduleRender() {
+  const a = document.activeElement;
+  if (a && root.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) { pending = true; return; }
+  render();
+}
+root.addEventListener("focusout", () => { if (pending) { pending = false; setTimeout(render, 0); } });
+
+function setupView() {
+  root.appendChild(header("لوحة الصدارة"));
+  root.appendChild(h("main", {}, stateCard("لسه ما اتحطش لينك Convex. افتح ملف config.js وحط اللينك، وبعدها حدّث الصفحة.")));
+}
+
+if (!CONVEX_URL) {
+  setupView();
+} else {
+  client = new ConvexClient(CONVEX_URL);
+  client.onUpdate(api.board.get, {}, (d) => { data = d; loadErr = false; scheduleRender(); }, () => { loadErr = true; scheduleRender(); });
+  watchRole();
+  window.addEventListener("hashchange", render);
+  setInterval(tick, 30000);
+  render();
+}

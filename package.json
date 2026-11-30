@@ -1,0 +1,14 @@
+{
+  "name": "leaderboard-abtal-el-eman",
+  "private": true,
+  "version": "1.0.0",
+  "description": "لوحة صدارة أسرة أبطال الإيمان",
+  "type": "module",
+  "scripts": {
+    "dev": "convex dev",
+    "deploy": "convex deploy"
+  },
+  "dependencies": {
+    "convex": "^1.17.4"
+  }
+}
