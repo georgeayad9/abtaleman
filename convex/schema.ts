@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { themeValidator } from "./themeShape";
 
 export default defineSchema({
   // صف واحد بس: إعدادات المسابقة. كود الخدام هنا ومش بيتبعت للصفحة العامة أبداً.
@@ -8,6 +9,7 @@ export default defineSchema({
     minPoints: v.number(),
     deadline: v.optional(v.number()),
     servantCode: v.string(),
+    theme: v.optional(themeValidator),
   }),
   tasks: defineTable({
     title: v.string(),

@@ -52,7 +52,25 @@ export const get = query({
         at: c.at,
       }));
 
+    const th = s ? s.theme : undefined;
+    const theme = th
+      ? {
+          colors: th.colors,
+          titleFont: th.titleFont,
+          bodyFont: th.bodyFont,
+          scale: th.scale,
+          radius: th.radius,
+          siteTitle: th.siteTitle,
+          siteSub: th.siteSub,
+          show: th.show,
+          titleFontUrl: th.titleFontFile ? await ctx.storage.getUrl(th.titleFontFile) : null,
+          bodyFontUrl: th.bodyFontFile ? await ctx.storage.getUrl(th.bodyFontFile) : null,
+          logoUrl: th.logoFile ? await ctx.storage.getUrl(th.logoFile) : null,
+        }
+      : null;
+
     return {
+      theme,
       settings: s
         ? {
             prize: s.prize,

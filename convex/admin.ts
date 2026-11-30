@@ -1,7 +1,9 @@
 import { query, mutation } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
-import { v } from "convex/values";
+import { v, ConvexError } from "convex/values";
 import { requireAdmin } from "./lib";
+import { DEFAULT_THEME } from "./themeShape";
+import type { Theme } from "./themeShape";
 
 const DEFAULT_TASKS: { title: string; points: number }[] = [
   { title: "قداس ٣٠ هاتور + صورة صفحة الكاثوليكون", points: 15 },
@@ -145,5 +147,109 @@ export const removePlayer = mutation({
       .collect();
     for (const c of comps) await ctx.db.delete(c._id);
     await ctx.db.delete(a.playerId);
+  },
+});
+
+/* ---------- المظهر (الثيم) ---------- */
+
+const clamp = (n: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : lo));
+
+// رابط رفع مؤقت لملف (خط أو لوجو)
+export const generateUploadUrl = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    return await ctx.storage.generateUploadUrl();
+  },
+});
+
+// حفظ الألوان والخطوط والحجم والنصوص (من غير الملفات)
+export const saveTheme = mutation({
+  args: {
+    code: v.string(),
+    theme: v.object({
+      colors: v.record(v.string(), v.string()),
+      titleFont: v.string(),
+      bodyFont: v.string(),
+      scale: v.number(),
+      radius: v.number(),
+      siteTitle: v.string(),
+      siteSub: v.string(),
+      show: v.object({ podium: v.boolean(), feed: v.boolean(), note: v.boolean() }),
+    }),
+  },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    const old: Theme = s.theme ?? DEFAULT_THEME;
+    const colors: Record<string, string> = { ...DEFAULT_THEME.colors };
+    for (const k of Object.keys(DEFAULT_THEME.colors)) {
+      const val = a.theme.colors[k];
+      if (typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val)) colors[k] = val;
+    }
+    const next: Theme = {
+      ...old,
+      colors,
+      titleFont: a.theme.titleFont.trim().slice(0, 60) || DEFAULT_THEME.titleFont,
+      bodyFont: a.theme.bodyFont.trim().slice(0, 60) || DEFAULT_THEME.bodyFont,
+      scale: clamp(a.theme.scale, 0.8, 1.3),
+      radius: clamp(a.theme.radius, 0, 28),
+      siteTitle: a.theme.siteTitle.trim().slice(0, 60) || DEFAULT_THEME.siteTitle,
+      siteSub: a.theme.siteSub.trim().slice(0, 60) || DEFAULT_THEME.siteSub,
+      show: a.theme.show,
+    };
+    await ctx.db.patch(s._id, { theme: next });
+  },
+});
+
+const kindV = v.union(v.literal("titleFont"), v.literal("bodyFont"), v.literal("logo"));
+
+// بعد ما الملف يترفع: بنربطه بالمظهر ونمسح الملف القديم
+export const setThemeFile = mutation({
+  args: { code: v.string(), kind: kindV, storageId: v.id("_storage") },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const meta = await ctx.db.system.get(a.storageId);
+    const limit = a.kind === "logo" ? 1_000_000 : 2_000_000;
+    if (!meta || meta.size > limit) {
+      await ctx.storage.delete(a.storageId);
+      throw new ConvexError(a.kind === "logo" ? "اللوجو كبير، أقصى حجم ١ ميجا" : "الخط كبير، أقصى حجم ٢ ميجا");
+    }
+    const s = await ensureSettings(ctx);
+    const t: Theme = s.theme ?? DEFAULT_THEME;
+    if (a.kind === "titleFont") {
+      if (t.titleFontFile) await ctx.storage.delete(t.titleFontFile);
+      await ctx.db.patch(s._id, { theme: { ...t, titleFontFile: a.storageId, titleFont: "__custom" } });
+    } else if (a.kind === "bodyFont") {
+      if (t.bodyFontFile) await ctx.storage.delete(t.bodyFontFile);
+      await ctx.db.patch(s._id, { theme: { ...t, bodyFontFile: a.storageId, bodyFont: "__custom" } });
+    } else {
+      if (t.logoFile) await ctx.storage.delete(t.logoFile);
+      await ctx.db.patch(s._id, { theme: { ...t, logoFile: a.storageId } });
+    }
+  },
+});
+
+export const clearThemeFile = mutation({
+  args: { code: v.string(), kind: kindV },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    const t: Theme = s.theme ?? DEFAULT_THEME;
+    const next: Theme = { ...t };
+    if (a.kind === "titleFont") {
+      if (t.titleFontFile) await ctx.storage.delete(t.titleFontFile);
+      delete next.titleFontFile;
+      if (next.titleFont === "__custom") next.titleFont = DEFAULT_THEME.titleFont;
+    } else if (a.kind === "bodyFont") {
+      if (t.bodyFontFile) await ctx.storage.delete(t.bodyFontFile);
+      delete next.bodyFontFile;
+      if (next.bodyFont === "__custom") next.bodyFont = DEFAULT_THEME.bodyFont;
+    } else {
+      if (t.logoFile) await ctx.storage.delete(t.logoFile);
+      delete next.logoFile;
+    }
+    await ctx.db.patch(s._id, { theme: next });
   },
 });

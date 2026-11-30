@@ -11,6 +11,7 @@
 import type * as admin from "../admin.js";
 import type * as board from "../board.js";
 import type * as lib from "../lib.js";
+import type * as themeShape from "../themeShape.js";
 
 import type {
   ApiFromModules,
@@ -22,6 +23,7 @@ declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   board: typeof board;
   lib: typeof lib;
+  themeShape: typeof themeShape;
 }>;
 
 /**

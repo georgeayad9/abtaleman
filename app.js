@@ -15,7 +15,7 @@ function h(tag, attrs, ...kids) {
       if (k === "class") el.className = v;
       else if (k === "text") el.textContent = v;
       else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-      else if (k === "checked" || k === "value" || k === "hidden") el[k] = v;
+      else if (k === "checked" || k === "value" || k === "hidden" || k === "selected") el[k] = v;
       else if (v === true) el.setAttribute(k, "");
       else if (v !== false && v != null) el.setAttribute(k, v);
     }
@@ -74,7 +74,9 @@ let client = null, data = null, loadErr = false;
 let session = null;
 try { session = JSON.parse(localStorage.getItem("lb_session") || "null"); } catch (e) { session = null; }
 let role, servantCode = null;
-let tab = "confirm", sel = null, loginError = "", presentIdx = -1;
+let tab = "confirm", sel = null, kq = "", loginError = "", presentIdx = -1;
+let themeDraft = null, cachedTheme = null;
+try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
 const open = new Set();
 const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "" };
 let unsubRole = null, unsubCode = null, pending = false;
@@ -86,6 +88,89 @@ const saveSession = () => {
   } catch (e) { /* مش مشكلة */ }
 };
 const isAdminRoute = () => location.hash.startsWith("#/admin");
+
+/* ---------- المظهر (الثيم) ---------- */
+const FONTS = [
+  { name: "IBM Plex Sans Arabic", w: "400;500;600;700" },
+  { name: "Readex Pro", w: "400..700" },
+  { name: "Vazirmatn", w: "400..700" },
+  { name: "Tajawal", w: "400;500;700" },
+  { name: "Almarai", w: "400;700" },
+  { name: "Cairo", w: "400..700" },
+  { name: "Noto Kufi Arabic", w: "400..700" },
+  { name: "Reem Kufi", w: "400..700" },
+  { name: "El Messiri", w: "400..700" },
+  { name: "Amiri", w: "400;700" },
+  { name: "Lemonada", w: "400..700" },
+  { name: "Aref Ruqaa", w: "400;700" },
+];
+const DEFAULT_THEME = {
+  colors: { primary: "#900000", header: "#6d0000", accent: "#f0c048", accent2: "#c07830", bg: "#f8efd6", surface: "#fffaf0", ink: "#2b0d0a", muted: "#6e5646", line: "#e3cf9f", tint: "#fbe7aa" },
+  titleFont: "Reem Kufi", bodyFont: "IBM Plex Sans Arabic", scale: 1, radius: 12,
+  siteTitle: "أسرة أبطال الإيمان", siteSub: "لوحة الصدارة",
+  show: { podium: true, feed: true, note: true },
+};
+const PRESETS = [
+  { name: "الأصلي (أحمر وذهبي)", colors: { ...DEFAULT_THEME.colors } },
+  { name: "أزرق وذهبي", colors: { primary: "#1f4e8c", header: "#13325e", accent: "#f0c048", accent2: "#c9962b", bg: "#eef3fa", surface: "#ffffff", ink: "#10213a", muted: "#51627d", line: "#cfdbec", tint: "#fdeeb8" } },
+  { name: "أخضر وذهبي", colors: { primary: "#1f6b4a", header: "#124231", accent: "#e9c46a", accent2: "#b8872b", bg: "#f1f6ef", surface: "#ffffff", ink: "#112a20", muted: "#4f6a5d", line: "#d3e2d2", tint: "#f6e7b0" } },
+  { name: "بنفسجي", colors: { primary: "#5b2a86", header: "#3b1760", accent: "#f2c14e", accent2: "#b98a2e", bg: "#f5f0fa", surface: "#ffffff", ink: "#221233", muted: "#66587a", line: "#ddd0ec", tint: "#f9e6a8" } },
+  { name: "داكن", colors: { primary: "#e0a526", header: "#14110f", accent: "#f0c048", accent2: "#c07830", bg: "#1c1814", surface: "#27221c", ink: "#f6ead2", muted: "#bda98a", line: "#40372c", tint: "#3a2f1a" } },
+];
+const mergeTheme = (t) => ({ ...DEFAULT_THEME, ...(t || {}), colors: { ...DEFAULT_THEME.colors, ...((t && t.colors) || {}) }, show: { ...DEFAULT_THEME.show, ...((t && t.show) || {}) } });
+const lum = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f((n >> 16) & 255) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255);
+};
+const onColor = (hex, dark, light) => (lum(hex) > 0.4 ? dark : light);
+function mixHex(a, b, t) {
+  const pa = parseInt(a.replace("#", ""), 16), pb = parseInt(b.replace("#", ""), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return [16, 8, 0].map((sh) => ch(sh).toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+const num = (v, lo, hi, def) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+let fontStyleEl = null, fontLinkEl = null;
+function applyTheme(t) {
+  const c = {};
+  for (const k in DEFAULT_THEME.colors) c[k] = /^#[0-9a-f]{6}$/i.test((t.colors || {})[k] || "") ? t.colors[k] : DEFAULT_THEME.colors[k];
+  const st = document.documentElement.style, set = (k, v) => st.setProperty(k, v);
+  set("--red", c.primary); set("--red-deep", c.header); set("--gold", c.accent); set("--gold-deep", c.accent2);
+  set("--bg", c.bg); set("--surface", c.surface); set("--ink", c.ink); set("--muted", c.muted); set("--line", c.line); set("--gold-tint", c.tint);
+  set("--on-primary", onColor(c.primary, "#2b0d0a", "#ffffff"));
+  set("--on-header", onColor(c.header, "#2b0d0a", "#fbf3dd"));
+  set("--on-accent", onColor(c.accent, "#2b1600", "#ffffff"));
+  set("--on-accent2", onColor(c.accent2, "#2b1600", "#ffffff"));
+  set("--r", num(t.radius, 0, 28, 12) + "px");
+  set("--scale", String(num(t.scale, 0.8, 1.3, 1)));
+  const httpsOnly = (u) => (typeof u === "string" && /^https:\/\//.test(u) ? u : "");
+  const tUrl = t.titleFont === "__custom" ? httpsOnly(t.titleFontUrl) : "";
+  const bUrl = t.bodyFont === "__custom" ? httpsOnly(t.bodyFontUrl) : "";
+  let css = "";
+  if (tUrl) css += `@font-face{font-family:"ThemeTitle";src:url("${tUrl}");font-weight:100 900;font-display:swap}`;
+  if (bUrl) css += `@font-face{font-family:"ThemeBody";src:url("${bUrl}");font-weight:100 900;font-display:swap}`;
+  if (!fontStyleEl) { fontStyleEl = document.createElement("style"); document.head.appendChild(fontStyleEl); }
+  if (fontStyleEl.textContent !== css) fontStyleEl.textContent = css;
+  const safe = (n) => String(n).replace(/[^\w\s؀-ۿ-]/g, "");
+  const tName = t.titleFont === "__custom" ? DEFAULT_THEME.titleFont : t.titleFont;
+  const bName = t.bodyFont === "__custom" ? DEFAULT_THEME.bodyFont : t.bodyFont;
+  set("--display", `${tUrl ? '"ThemeTitle"' : `"${safe(tName)}"`}, "IBM Plex Sans Arabic", sans-serif`);
+  set("--body", `${bUrl ? '"ThemeBody"' : `"${safe(bName)}"`}, "IBM Plex Sans Arabic", system-ui, sans-serif`);
+  const want = [...new Set([tName, bName].filter((n) => FONTS.some((f) => f.name === n)))];
+  const href = want.length ? "https://fonts.googleapis.com/css2?" + want.map((n) => `family=${n.replace(/ /g, "+")}:wght@${FONTS.find((f) => f.name === n).w}`).join("&") + "&display=swap" : "";
+  if (!fontLinkEl) { fontLinkEl = document.createElement("link"); fontLinkEl.rel = "stylesheet"; document.head.appendChild(fontLinkEl); }
+  if (href && fontLinkEl.getAttribute("href") !== href) fontLinkEl.setAttribute("href", href);
+}
+const currentTheme = () => mergeTheme(data ? data.theme : cachedTheme);
+const editableOf = (t) => ({ colors: { ...t.colors }, titleFont: t.titleFont, bodyFont: t.bodyFont, scale: t.scale, radius: t.radius, siteTitle: t.siteTitle, siteSub: t.siteSub, show: { ...t.show } });
+function effectiveTheme() {
+  const base = currentTheme();
+  if (themeDraft && isAdminRoute() && role === "admin" && tab === "theme") {
+    return { ...base, ...themeDraft, colors: { ...base.colors, ...themeDraft.colors }, show: { ...base.show, ...themeDraft.show } };
+  }
+  return base;
+}
+
 
 async function call(fn, args, okMsg) {
   try {
@@ -121,9 +206,10 @@ function ranked() {
 
 /* ---------- الأجزاء المشتركة ---------- */
 function header(sub, extra) {
+  const th = effectiveTheme();
   return h("header", { class: "hero" }, h("div", { class: "hero-in" },
-    h("img", { class: "logo", src: "logo.png", alt: "أيقونة الآباء القديسين" }),
-    h("div", { class: "grow" }, h("h1", { text: "أسرة أبطال الإيمان" }), h("p", { text: sub })),
+    h("img", { class: "logo", src: th.logoUrl || "logo.png", alt: "اللوجو" }),
+    h("div", { class: "grow" }, h("h1", { text: th.siteTitle }), h("p", { text: sub })),
     extra));
 }
 function strip(d) {
@@ -143,7 +229,7 @@ function podium(list) {
   const top = list.slice(0, 3);
   if (!top.length) return null;
   const order = [1, 0, 2].filter((i) => top[i]);
-  return h("div", { class: "card" }, h("h2", { text: "المراكز الأولى" }),
+  return h("div", { class: "card podium-c" }, h("h2", { text: "المراكز الأولى" }),
     h("div", { class: "podium" }, ...order.map((i) =>
       h("div", { class: `pod p${i + 1}` },
         h("div", { class: "m", text: fmt(i + 1) }),
@@ -153,7 +239,7 @@ function podium(list) {
 }
 function boardCard(d, list, editable) {
   const total = d.total || 1, min = d.settings.minPoints;
-  const card = h("section", { class: "card" }, h("h2", { text: "الترتيب" }));
+  const card = h("section", { class: "card board-c" }, h("h2", { text: "الترتيب" }));
   if (!list.length) { card.appendChild(h("div", { class: "empty", text: "لسه مفيش متسابقين." })); return card; }
   card.appendChild(h("p", { class: "note", text: "اضغط على الاسم عشان تشوف المهام اللي خلّصها. لو نفس الدرجة، الأسبق في الوصول بيتقدّم." }));
   list.forEach((p, i) => {
@@ -180,10 +266,12 @@ function boardCard(d, list, editable) {
 function tasksCard(d) {
   const ol = h("ol", { class: "tasks" }, ...d.tasks.map((t) =>
     h("li", {}, h("span", { class: "tt" }, t.title, h("small", { text: `خلّصها ${fmt(t.doneCount)} من ${fmt(d.players.length)}` })), h("span", { class: "pill", text: fmt(t.points) }))));
-  return h("section", { class: "card" }, h("h2", { text: "المهام والدرجات" }), d.tasks.length ? ol : h("div", { class: "empty", text: "لسه مفيش مهام." }));
+  return h("section", { class: "card tasks-c" }, h("h2", { text: "المهام المطلوبة" }),
+    d.tasks.length && effectiveTheme().show.note ? h("p", { class: "note", text: "نفّذ المهام وابعت الإثبات للخادم المسئول عنك، وهو اللي هيأكّدها لك وتتحسب درجتها." }) : null,
+    d.tasks.length ? ol : h("div", { class: "empty", text: "لسه مفيش مهام." }));
 }
 function feedCard(d) {
-  const c = h("section", { class: "card" }, h("h2", { text: "آخر الأخبار" }));
+  const c = h("section", { class: "card feed-c" }, h("h2", { text: "آخر الأخبار" }));
   if (!d.feed.length) c.appendChild(h("div", { class: "empty", text: "لسه مفيش أخبار." }));
   d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
   return c;
@@ -191,14 +279,14 @@ function feedCard(d) {
 function mainBoard(d) {
   const list = ranked();
   return [strip(d), winnerBanner(d, list),
-    h("div", { class: "cols" }, h("div", { class: "stack" }, podium(list), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), feedCard(d)))];
+    h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
 }
 function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
 
 /* ---------- الصفحة العامة ---------- */
 function publicView() {
   const wrap = h("div", {});
-  wrap.appendChild(header("لوحة الصدارة", h("div", { class: "live" }, h("i"), "بيتحدّث مباشرة")));
+  wrap.appendChild(header(effectiveTheme().siteSub, h("div", { class: "live" }, h("i"), "بيتحدّث مباشرة")));
   const main = h("main");
   if (loadErr && !data) main.appendChild(stateCard("مش قادر يتصل بالسيرفر. اتأكد من النت وحدّث الصفحة."));
   else if (!data) main.appendChild(stateCard("بيحمّل…"));
@@ -231,33 +319,47 @@ function whoBar() {
 }
 function tabsBar() {
   const tabs = [["confirm", "تأكيد المهام"]];
-  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["players", "المتسابقين"], ["present", "العرض والتحميل"]);
+  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["theme", "المظهر"], ["players", "المتسابقين"], ["present", "العرض والتحميل"]);
   return h("div", { class: "tabs", role: "tablist" }, ...tabs.map(([k, label]) =>
     h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(tab === k), text: label, onclick: () => { tab = k; render(); } })));
 }
+// بحث بيتجاهل الفرق بين أ/إ/آ وى/ي وة/ه والتشكيل
+const arNorm = (x) => String(x).toLowerCase().replace(/[ً-ْـ]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim();
 function confirmTab(d) {
   const players = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
   if (sel && !players.find((p) => p.id === sel)) sel = null;
-  const list = h("div", { class: "plist" }, ...players.map((p) =>
-    h("button", { class: "pbtn" + (p.id === sel ? " on" : ""), type: "button", "data-n": p.name, onclick: () => { sel = p.id; render(); } }, h("span", { text: p.name }), h("span", { text: `${fmt(p.score)} درجة` }))));
-  const search = h("input", { type: "search", placeholder: "دوّر على اسم المخدوم", "aria-label": "بحث عن مخدوم", oninput: (e) => {
-    const q = e.target.value.trim();
-    for (const b of list.children) b.hidden = !!q && !b.dataset.n.includes(q);
-  } });
-  const card = h("section", { class: "card" }, h("h2", { text: "١. اختار المخدوم" }), h("div", { class: "form" }, search), players.length ? list : h("div", { class: "empty", text: "لسه مفيش متسابقين. المسئول بيضيفهم." }));
-  const out = [card];
   const p = players.find((x) => x.id === sel);
-  if (p) {
-    const done = new Map(p.done.map((x) => [x.t, x.by]));
-    out.push(h("section", { class: "card" }, h("h2", { text: `٢. مهام ${p.name}` }),
-      ...d.tasks.map((t) => {
-        const by = done.get(t.id), on = by !== undefined;
-        return h("label", { class: "chk" },
-          h("input", { type: "checkbox", checked: on, onchange: (e) => call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: e.target.checked }, e.target.checked ? "اتأكدت ✓" : "اتلغت") }),
-          h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
-      })));
+  if (!p) {
+    const list = h("div", { class: "plist" });
+    const hint = h("p", { class: "note" });
+    const pick = (x) => { sel = x.id; kq = ""; render(); };
+    const paint = () => {
+      const q = arNorm(kq);
+      list.textContent = "";
+      if (!q) { hint.textContent = players.length ? `اكتب أول حرفين من اسم المخدوم (${fmt(players.length)} متسابق)` : "لسه مفيش متسابقين. المسئول بيضيفهم."; return []; }
+      const hits = players.filter((x) => arNorm(x.name).includes(q));
+      hint.textContent = hits.length ? (hits.length > 12 ? `و${fmt(hits.length - 12)} أسماء تانية، اكتب أكتر عشان تضيّق` : "") : "مفيش اسم بالشكل ده";
+      hits.slice(0, 12).forEach((x) => list.appendChild(h("button", { class: "pbtn", type: "button", onclick: () => pick(x) }, h("span", { text: x.name }), h("span", { text: `${fmt(x.score)} درجة` }))));
+      return hits;
+    };
+    const inp = h("input", { id: "kq", type: "search", value: kq, placeholder: "دوّر على اسم المخدوم", autocomplete: "off", "aria-label": "بحث عن مخدوم",
+      oninput: (e) => { kq = e.target.value; paint(); },
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); const hits = paint(); if (hits.length) pick(hits[0]); } } });
+    paint();
+    return [h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
   }
-  return out;
+  const done = new Map(p.done.map((x) => [x.t, x.by]));
+  const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
+    h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `${fmt(p.score)} درجة · ${fmt(done.size)} من ${fmt(d.tasks.length)} مهمة` })),
+    h("button", { class: "btn primary", type: "button", text: "ولد تاني", onclick: () => { sel = null; kq = ""; render(); const i = document.getElementById("kq"); if (i) i.focus(); } })));
+  const card = h("section", { class: "card" }, h("h2", { text: "علّم المهام اللي خلّصها" }),
+    ...d.tasks.map((t) => {
+      const by = done.get(t.id), on = by !== undefined;
+      return h("label", { class: "chk" },
+        h("input", { type: "checkbox", checked: on, onchange: (e) => call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: e.target.checked }, e.target.checked ? "اتأكدت ✓" : "اتلغت") }),
+        h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
+    }));
+  return [bar, card];
 }
 function tasksTab(d) {
   const text = draft.tasks ?? d.tasks.map((t) => `${t.title} - ${fmt(t.points)}`).join("\n");
@@ -352,6 +454,94 @@ function presentTab() {
     h("button", { class: "btn gold", type: "button", text: "عرض شاشة كاملة", onclick: () => { presentIdx = 0; render(); } }),
     h("button", { class: "btn primary", type: "button", text: "تنزيل ملف PowerPoint", onclick: () => makePptx() })))];
 }
+
+async function uploadFile(file) {
+  const url = await client.mutation(api.admin.generateUploadUrl, { code: session.code });
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+  if (!r.ok) throw new Error("upload failed");
+  return (await r.json()).storageId;
+}
+function themeTab() {
+  if (!themeDraft) themeDraft = editableOf(currentTheme());
+  const dr = themeDraft, saved = currentTheme();
+  const live = () => applyTheme(effectiveTheme());
+  const COLORS = [["primary", "اللون الأساسي (أزرار وعناوين)"], ["header", "الهيدر والشاشات الغامقة"], ["accent", "الذهبي (التمييز)"], ["accent2", "الحدود والتفاصيل"], ["bg", "خلفية الصفحة"], ["surface", "خلفية الكروت"], ["ink", "لون الكلام"], ["muted", "لون الكلام الخفيف"], ["line", "لون الخطوط"], ["tint", "التظليل الخفيف"]];
+  const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
+    h("div", { class: "grow" }, h("b", { text: "المظهر" }), h("small", { text: "التغيير بيظهر قدامك على طول. اضغط حفظ عشان يظهر للكل." })),
+    h("button", { class: "btn primary", type: "button", text: "حفظ المظهر", onclick: async () => {
+      if (await call(api.admin.saveTheme, { code: session.code, theme: dr }, "اتحفظ المظهر")) {
+        data = { ...data, theme: { ...saved, ...dr, colors: { ...dr.colors }, show: { ...dr.show } } };
+        themeDraft = null; render();
+      }
+    } }),
+    h("button", { class: "btn", type: "button", text: "تراجع", onclick: () => { themeDraft = null; render(); } })));
+
+  const presets = h("section", { class: "card" }, h("h2", { text: "قوالب جاهزة" }), h("div", { class: "form" },
+    h("div", { class: "chips" }, ...PRESETS.map((p) => h("button", { class: "btn", type: "button", text: p.name, onclick: () => { dr.colors = { ...p.colors }; render(); } }))),
+    h("p", { class: "hint", text: "اختار قالب كبداية وبعدها عدّل أي لون براحتك." }),
+    h("div", {}, h("button", { class: "btn danger small", type: "button", text: "رجّع المظهر الأصلي كله", onclick: () => { themeDraft = editableOf(DEFAULT_THEME); render(); } }))));
+
+  const colors = h("section", { class: "card" }, h("h2", { text: "الألوان" }), h("div", { class: "form" },
+    h("div", { class: "colors" }, ...COLORS.map(([k, label]) => h("label", { class: "f" }, label, h("input", { type: "color", value: dr.colors[k], oninput: (e) => { dr.colors[k] = e.target.value; live(); } }))))));
+
+  const fontField = (key, label) => {
+    const hasFile = !!saved[key + "Url"];
+    const sel = h("select", { "aria-label": label, onchange: (e) => { dr[key] = e.target.value; live(); } },
+      ...FONTS.map((f) => h("option", { value: f.name, text: f.name })),
+      hasFile ? h("option", { value: "__custom", text: "الخط اللي رفعته" }) : null);
+    sel.value = dr[key];
+    const file = h("input", { type: "file", accept: ".woff2,.woff,.ttf,.otf", onchange: async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      if (f.size > 2e6) { toast("الخط كبير، أقصى حجم ٢ ميجا", true); e.target.value = ""; return; }
+      try {
+        toast("بيرفع الخط…");
+        const id = await uploadFile(f);
+        await client.mutation(api.admin.setThemeFile, { code: session.code, kind: key, storageId: id });
+        dr[key] = "__custom"; toast("اترفع الخط"); render();
+      } catch (err) { toast(errMsg(err), true); }
+      e.target.value = "";
+    } });
+    return h("div", { class: "f" }, label, sel,
+      h("label", { class: "f" }, "أو ارفع ملف خط (woff2 / ttf / otf)", file),
+      hasFile ? h("div", {}, h("button", { class: "btn small danger", type: "button", text: "امسح الخط اللي رفعته", onclick: async () => {
+        await call(api.admin.clearThemeFile, { code: session.code, kind: key }, "اتمسح");
+        if (dr[key] === "__custom") dr[key] = DEFAULT_THEME[key];
+        render();
+      } })) : null);
+  };
+  const fonts = h("section", { class: "card" }, h("h2", { text: "الخطوط" }), h("div", { class: "form" },
+    fontField("titleFont", "خط العناوين"), fontField("bodyFont", "خط الكلام"),
+    h("p", { class: "hint", text: "الخط اللي ترفعه بيظهر لكل اللي بيفتحوا الصفحة. لازم يدعم العربي، والأحسن woff2 لأنه أخف." })));
+
+  const scaleOut = h("span", { class: "hint", text: `${fmt(Math.round(dr.scale * 100))}٪` });
+  const radiusOut = h("span", { class: "hint", text: `${fmt(dr.radius)} بكسل` });
+  const shape = h("section", { class: "card" }, h("h2", { text: "الحجم والشكل" }), h("div", { class: "form" },
+    h("label", { class: "f" }, "حجم الخط والصفحة ", scaleOut, h("input", { type: "range", min: "85", max: "125", step: "5", value: String(Math.round(dr.scale * 100)), oninput: (e) => { dr.scale = Number(e.target.value) / 100; scaleOut.textContent = `${fmt(e.target.value)}٪`; live(); } })),
+    h("label", { class: "f" }, "استدارة الزوايا ", radiusOut, h("input", { type: "range", min: "0", max: "28", step: "2", value: String(dr.radius), oninput: (e) => { dr.radius = Number(e.target.value); radiusOut.textContent = `${fmt(e.target.value)} بكسل`; live(); } }))));
+
+  const logoInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/svg+xml", onchange: async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    if (f.size > 1e6) { toast("اللوجو كبير، أقصى حجم ١ ميجا", true); e.target.value = ""; return; }
+    try {
+      toast("بيرفع اللوجو…");
+      const id = await uploadFile(f);
+      await client.mutation(api.admin.setThemeFile, { code: session.code, kind: "logo", storageId: id });
+      toast("اترفع اللوجو");
+    } catch (err) { toast(errMsg(err), true); }
+    e.target.value = "";
+  } });
+  const toggle = (key, label) => h("label", { class: "tog" }, h("input", { type: "checkbox", checked: !!dr.show[key], onchange: (e) => { dr.show[key] = e.target.checked; } }), label);
+  const page = h("section", { class: "card" }, h("h2", { text: "الصفحة" }), h("div", { class: "form" },
+    h("label", { class: "f" }, "اسم الأسرة (العنوان فوق)", h("input", { type: "text", value: dr.siteTitle, oninput: (e) => { dr.siteTitle = e.target.value; } })),
+    h("label", { class: "f" }, "العنوان الفرعي", h("input", { type: "text", value: dr.siteSub, oninput: (e) => { dr.siteSub = e.target.value; } })),
+    h("label", { class: "f" }, "اللوجو (صورة)", logoInput),
+    saved.logoUrl ? h("div", {}, h("button", { class: "btn small danger", type: "button", text: "رجّع اللوجو الأصلي", onclick: () => call(api.admin.clearThemeFile, { code: session.code, kind: "logo" }, "رجع اللوجو الأصلي") })) : null,
+    h("p", { class: "hint", text: "الأجزاء اللي تظهر في الصفحة العامة:" }),
+    toggle("podium", "منصة المراكز الأولى"), toggle("feed", "آخر الأخبار"), toggle("note", "جملة «نفّذ المهام وابعت الإثبات» تحت المهام")));
+  return [bar, presets, colors, fonts, shape, page];
+}
 function adminView() {
   const wrap = h("div", {});
   wrap.appendChild(header("لوحة الخدام", h("a", { class: "btn", href: "#", text: "الصفحة العامة" })));
@@ -362,7 +552,7 @@ function adminView() {
     main.append(whoBar(), tabsBar());
     const d = data;
     const parts = tab === "confirm" || role !== "admin" ? (d.settings ? confirmTab(d) : [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من تبويب المهام.")])
-      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "players" ? playersTab(d) : presentTab();
+      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "theme" ? themeTab(d) : tab === "players" ? playersTab(d) : presentTab();
     parts.forEach((x) => main.appendChild(x));
   }
   wrap.appendChild(main);
@@ -371,7 +561,7 @@ function adminView() {
 
 /* ---------- وضع العرض ---------- */
 function presentView() {
-  const d = data, list = ranked(), s = d.settings;
+  const d = data, list = ranked(), s = d.settings, th = effectiveTheme();
   const tasksSlide = presentIdx === 0;
   const items = tasksSlide ? d.tasks.map((t, i) => ({ n: fmt(i + 1), t: t.title, v: fmt(t.points) })) : list.slice(0, 10).map((p, i) => ({ n: fmt(i + 1), t: p.name, v: `${fmt(p.score)} / ${fmt(d.total)}` }));
   const size = 3.2 * Math.min(1, 12 / Math.max(items.length, 1));
@@ -380,7 +570,7 @@ function presentView() {
     h("div", { class: "it", style: `font-size:${size}vh` }, h("span", { class: "n", text: it.n }), h("span", { class: "t", text: it.t }), h("span", { class: "v", text: it.v }))));
   if (!tasksSlide && list.length > 10) body.appendChild(h("div", { class: "foot", text: `و${fmt(list.length - 10)} متسابقين تانيين` }));
   return h("div", { class: "present", role: "dialog", "aria-label": "وضع العرض" },
-    h("div", { class: "ph" }, h("img", { src: "logo.png", alt: "" }), h("div", {}, h("h2", { text: "أسرة أبطال الإيمان | لوحة الصدارة" }), h("div", { class: "sub", text: sub }))),
+    h("div", { class: "ph" }, h("img", { src: th.logoUrl || "logo.png", alt: "" }), h("div", {}, h("h2", { text: `${th.siteTitle} | ${th.siteSub}` }), h("div", { class: "sub", text: sub }))),
     body,
     h("div", { class: "foot" }, h("span", { text: `الشريحة ${fmt(presentIdx + 1)} من ٢` }),
       h("span", {}, h("button", { type: "button", text: "السابقة", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
@@ -397,9 +587,17 @@ document.addEventListener("keydown", (e) => {
 
 /* ---------- ملف PowerPoint ---------- */
 async function logoData() {
-  const r = await fetch("logo.png");
-  const b = await r.blob();
-  return await new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).replace(/^data:/, "")); f.readAsDataURL(b); });
+  const th = effectiveTheme();
+  for (const u of [th.logoUrl, "logo.png"]) {
+    if (!u) continue;
+    try {
+      const r = await fetch(u);
+      if (!r.ok) continue;
+      const b = await r.blob();
+      return await new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).replace(/^data:/, "")); f.readAsDataURL(b); });
+    } catch (e) { /* جرّب اللي بعده */ }
+  }
+  return null;
 }
 // بيختار أكبر خط يخلّي أطول نص يتحط في الصندوق من غير ما يطلع بره
 function fitFont(texts, w, h, max, min) {
@@ -417,19 +615,20 @@ function fitFont(texts, w, h, max, min) {
 async function makePptx() {
   if (!window.PptxGenJS) { toast("مكتبة التصدير ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
   if (!data || !data.settings) { toast("المسابقة لسه ما اتجهّزتش", true); return; }
-  const d = data, s = d.settings, list = ranked();
+  const d = data, s = d.settings, list = ranked(), th = effectiveTheme();
   const pptx = new window.PptxGenJS();
   pptx.layout = "LAYOUT_4x3"; // 10 × 7.5 بوصة، مناسب للبروجكتور
   pptx.rtlMode = true;
-  const logo = await logoData().catch(() => null);
+  const logo = await logoData();
   const W = 10, H = 7.5, TOP = 1.65, BOT = 7.05, AREA = BOT - TOP;
-  const C = { red: "6D0000", gold: "F0C048", cream: "FBF3DD", row: "8A1A12", deep: "4A0000" };
-  const F = "Arial";
+  const hdr = th.colors.header, headerDark = lum(hdr) < 0.4;
+  const C = { red: hdr.slice(1).toUpperCase(), gold: th.colors.accent.slice(1).toUpperCase(), cream: headerDark ? "FBF3DD" : "2B0D0A", row: mixHex(hdr, headerDark ? "#ffffff" : "#000000", 0.14), deep: mixHex(hdr, "#000000", 0.35) };
+  const F = th.bodyFont === "__custom" ? "Arial" : th.bodyFont;
   const base = (slide, sub) => {
     slide.background = { color: C.red };
     slide.addShape(pptx.ShapeType.rect, { x: 0.12, y: 0.12, w: W - 0.24, h: H - 0.24, fill: { color: C.red, transparency: 100 }, line: { color: C.gold, width: 3 } });
     if (logo) slide.addImage({ data: logo, x: 8.45, y: 0.3, w: 1.15, h: 1.15 });
-    slide.addText("أسرة أبطال الإيمان  |  لوحة الصدارة", { x: 0.4, y: 0.3, w: 7.95, h: 0.7, fontFace: F, fontSize: 26, bold: true, color: C.gold, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
+    slide.addText(`${th.siteTitle}  |  ${th.siteSub}`, { x: 0.4, y: 0.3, w: 7.95, h: 0.7, fontFace: F, fontSize: 26, bold: true, color: C.gold, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
     slide.addText(sub, { x: 0.4, y: 0.98, w: 7.95, h: 0.5, fontFace: F, fontSize: 15, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
   };
 
@@ -480,6 +679,7 @@ function tick() {
   document.querySelectorAll(".cd").forEach((el) => { const dl = Number(el.dataset.dl) || null; el.textContent = cdText(dl); });
 }
 function render() {
+  applyTheme(effectiveTheme());
   root.textContent = "";
   root.appendChild(isAdminRoute() ? adminView() : publicView());
   if (presentIdx >= 0 && data && data.settings) root.appendChild(presentView());
@@ -501,7 +701,7 @@ if (!CONVEX_URL) {
   setupView();
 } else {
   client = new ConvexClient(CONVEX_URL);
-  client.onUpdate(api.board.get, {}, (d) => { data = d; loadErr = false; scheduleRender(); }, () => { loadErr = true; scheduleRender(); });
+  client.onUpdate(api.board.get, {}, (d) => { data = d; loadErr = false; try { localStorage.setItem("lb_theme", JSON.stringify(d.theme || null)); } catch (e) { /* مش مشكلة */ } scheduleRender(); }, () => { loadErr = true; scheduleRender(); });
   watchRole();
   window.addEventListener("hashchange", render);
   setInterval(tick, 30000);
