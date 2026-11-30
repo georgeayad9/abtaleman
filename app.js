@@ -563,19 +563,29 @@ function adminView() {
 function presentView() {
   const d = data, list = ranked(), s = d.settings, th = effectiveTheme();
   const tasksSlide = presentIdx === 0;
+  const MAXR = 12;
   const items = tasksSlide ? d.tasks.map((t, i) => ({ n: fmt(i + 1), t: t.title, v: fmt(t.points) })) : list.slice(0, 10).map((p, i) => ({ n: fmt(i + 1), t: p.name, v: `${fmt(p.score)} / ${fmt(d.total)}` }));
-  const size = 3.2 * Math.min(1, 12 / Math.max(items.length, 1));
+  const rows = items.length ? items : [{ n: "", t: "لسه مفيش بيانات", v: "" }];
+  const more = !tasksSlide && list.length > 10 ? list.length - 10 : 0;
   const sub = tasksSlide ? "المهام والدرجات" : `لوحة الصدارة · ${todayAr()} · ${s.prize} · ${cdText(s.deadline)}`;
-  const body = h("div", { class: "body" }, ...(items.length ? items : [{ n: "", t: "لسه مفيش بيانات", v: "" }]).map((it) =>
-    h("div", { class: "it", style: `font-size:${size}vh` }, h("span", { class: "n", text: it.n }), h("span", { class: "t", text: it.t }), h("span", { class: "v", text: it.v }))));
-  if (!tasksSlide && list.length > 10) body.appendChild(h("div", { class: "foot", text: `و${fmt(list.length - 10)} متسابقين تانيين` }));
+  // الشريحة 4:3: الوحدة cqw = ١٪ من عرضها. المتاح للصفوف ≈ ٥٢ وحدة ارتفاع
+  const gap = 0.9, avail = 55 - (more ? 4 : 0), rowH = Math.min(7.2, (avail - gap * (rows.length - 1)) / rows.length);
+  const textW = 70;
+  let fs = 3.2;
+  for (; fs > 1.1; fs -= 0.1) {
+    const cw = fs * 0.5;
+    if (rows.every((r) => Math.ceil((String(r.t).length * cw) / textW) * fs * 1.4 <= rowH - 0.8)) break;
+  }
+  const body = h("div", { class: "body", style: `--rh:${rowH}cqw;--fs:${fs.toFixed(2)}cqw;--gap:${gap}cqw` },
+    ...rows.map((it) => h("div", { class: "it" }, h("span", { class: "n", text: it.n }), h("span", { class: "t", text: it.t }), h("span", { class: "v", text: it.v }))),
+    more ? h("div", { class: "more", text: `و${fmt(more)} متسابقين تانيين` }) : null);
+  const go = () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); };
   return h("div", { class: "present", role: "dialog", "aria-label": "وضع العرض" },
-    h("div", { class: "ph" }, h("img", { src: th.logoUrl || "logo.png", alt: "" }), h("div", {}, h("h2", { text: `${th.siteTitle} | ${th.siteSub}` }), h("div", { class: "sub", text: sub }))),
-    body,
-    h("div", { class: "foot" }, h("span", { text: `الشريحة ${fmt(presentIdx + 1)} من ٢` }),
-      h("span", {}, h("button", { type: "button", text: "السابقة", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
-        h("button", { type: "button", text: "التالية", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
-        h("button", { type: "button", text: "إغلاق", onclick: () => { presentIdx = -1; render(); } }))));
+    h("div", { class: "stage" },
+      h("div", { class: "ph" }, h("img", { src: th.logoUrl || "logo.png", alt: "" }), h("div", { class: "pt" }, h("h2", { text: `${th.siteTitle} | ${th.siteSub}` }), h("div", { class: "sub", text: sub }))),
+      body,
+      h("div", { class: "foot" }, h("span", { text: `الشريحة ${fmt(presentIdx + 1)} من ٢` }),
+        h("span", { class: "ctl" }, h("button", { type: "button", text: "السابقة", onclick: go }), h("button", { type: "button", text: "التالية", onclick: go }), h("button", { type: "button", text: "إغلاق", onclick: () => { presentIdx = -1; render(); } })))));
 }
 document.addEventListener("keydown", (e) => {
   if (presentIdx < 0) return;
