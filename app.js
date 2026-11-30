@@ -298,15 +298,53 @@ function settingsTab(d) {
         h("button", { class: "btn", type: "button", text: "كود عشوائي", onclick: () => call(api.admin.setServantCode, { code: session.code, newCode: "" }, "اتعمل كود جديد") })))),
   ];
 }
+const nk = (x) => String(x).replace(/\s+/g, " ").trim().toLowerCase();
+async function importNames(file, existing) {
+  if (!window.XLSX) { toast("مكتبة الإكسيل ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
+  let rows;
+  try {
+    const wb = window.XLSX.read(await file.arrayBuffer(), { type: "array" });
+    rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, blankrows: false, defval: "" });
+  } catch (e) { toast("مش قادر يقرا الملف. اتأكد إنه Excel أو CSV.", true); return; }
+  const isHead = (v) => /^(الاسم|اسم|الأسماء|الاسماء|المخدوم|المخدومين|name|names)(\s|$)/i.test(String(v).trim());
+  let col = 0, start = 0;
+  if (rows.length) { const hc = rows[0].findIndex(isHead); if (hc >= 0) { col = hc; start = 1; } }
+  const seen = new Set(existing.map(nk)), names = [];
+  let dup = 0;
+  for (let i = start; i < rows.length; i++) {
+    const nm = String(rows[i][col] ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!nm) continue;
+    const k = nk(nm);
+    if (seen.has(k)) { dup++; continue; }
+    seen.add(k); names.push(nm);
+  }
+  if (!names.length) { toast(dup ? "كل الأسماء موجودة قبل كده" : "مش لاقي أسماء. حط الأسماء في العمود الأول.", true); return; }
+  if (!confirm(`هتضيف ${fmt(names.length)} اسم جديد${dup ? ` (وتخطّيت ${fmt(dup)} مكرر)` : ""}. نكمل؟`)) return;
+  let ok = 0;
+  for (const nm of names) {
+    try { await client.mutation(api.admin.addPlayer, { code: session.code, name: nm }); ok++; }
+    catch (e) { toast(errMsg(e), true); break; }
+  }
+  toast(`اتضاف ${fmt(ok)} اسم`);
+}
 function playersTab(d) {
   const inp = h("input", { id: "pn", type: "text", value: draft.pname, placeholder: "اسم المتسابق", oninput: (e) => { draft.pname = e.target.value; } });
   const add = async () => { if (!inp.value.trim()) return; if (await call(api.admin.addPlayer, { code: session.code, name: inp.value }, "اتضاف")) { draft.pname = ""; inp.value = ""; } };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
   const names = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
-  return [h("section", { class: "card" }, h("h2", { text: "المتسابقين" }),
-    h("div", { class: "form" }, h("label", { for: "pn", text: "إضافة متسابق" }), inp, h("div", {}, h("button", { class: "btn primary", type: "button", text: "إضافة", onclick: add }))),
-    ...names.map((p) => h("div", { class: "srow" }, h("span", { class: "grow", text: p.name }), h("span", { class: "hint", text: `${fmt(p.score)} درجة` }),
-      h("button", { class: "btn danger small", type: "button", text: "حذف", onclick: async () => { if (confirm(`تحذف ${p.name} وكل تأكيداته؟`)) { open.delete(p.id); await call(api.admin.removePlayer, { code: session.code, playerId: p.id }, "اتحذف"); } } }))))];
+  const xl = h("input", { id: "xl", type: "file", accept: ".xlsx,.xls,.csv", onchange: async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) { await importNames(f, d.players.map((p) => p.name)); e.target.value = ""; }
+  } });
+  return [
+    h("section", { class: "card" }, h("h2", { text: "إضافة من ملف إكسيل" }), h("div", { class: "form" },
+      h("label", { for: "xl", text: "اختار ملف الأسماء (Excel أو CSV)" }), xl,
+      h("p", { class: "hint", text: "الأسماء في العمود الأول، والصف الأول ممكن يكون عنوان مكتوب فيه «الاسم». الأسماء المكررة بتتخطّى، وهتشوف العدد قبل ما يتضاف." }))),
+    h("section", { class: "card" }, h("h2", { text: "المتسابقين" }),
+      h("div", { class: "form" }, h("label", { for: "pn", text: "إضافة اسم واحد" }), inp, h("div", {}, h("button", { class: "btn primary", type: "button", text: "إضافة", onclick: add }))),
+      ...names.map((p) => h("div", { class: "srow" }, h("span", { class: "grow", text: p.name }), h("span", { class: "hint", text: `${fmt(p.score)} درجة` }),
+        h("button", { class: "btn danger small", type: "button", text: "حذف", onclick: async () => { if (confirm(`تحذف ${p.name} وكل تأكيداته؟`)) { open.delete(p.id); await call(api.admin.removePlayer, { code: session.code, playerId: p.id }, "اتحذف"); } } })))),
+  ];
 }
 function presentTab() {
   return [h("section", { class: "card" }, h("h2", { text: "العرض والتحميل" }), h("div", { class: "form" },
@@ -342,7 +380,7 @@ function presentView() {
     h("div", { class: "it", style: `font-size:${size}vh` }, h("span", { class: "n", text: it.n }), h("span", { class: "t", text: it.t }), h("span", { class: "v", text: it.v }))));
   if (!tasksSlide && list.length > 10) body.appendChild(h("div", { class: "foot", text: `و${fmt(list.length - 10)} متسابقين تانيين` }));
   return h("div", { class: "present", role: "dialog", "aria-label": "وضع العرض" },
-    h("div", { class: "ph" }, h("img", { src: "logo.png", alt: "" }), h("div", {}, h("h2", { text: "أسرة أبطال الإيمان" }), h("div", { class: "sub", text: sub }))),
+    h("div", { class: "ph" }, h("img", { src: "logo.png", alt: "" }), h("div", {}, h("h2", { text: "أسرة أبطال الإيمان | لوحة الصدارة" }), h("div", { class: "sub", text: sub }))),
     body,
     h("div", { class: "foot" }, h("span", { text: `الشريحة ${fmt(presentIdx + 1)} من ٢` }),
       h("span", {}, h("button", { type: "button", text: "السابقة", onclick: () => { presentIdx = presentIdx === 0 ? 1 : 0; render(); } }), " ",
@@ -363,57 +401,75 @@ async function logoData() {
   const b = await r.blob();
   return await new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).replace(/^data:/, "")); f.readAsDataURL(b); });
 }
+// بيختار أكبر خط يخلّي أطول نص يتحط في الصندوق من غير ما يطلع بره
+function fitFont(texts, w, h, max, min) {
+  for (let fs = max; fs >= min; fs--) {
+    const cw = fs * 0.0075, lh = (fs / 72) * 1.3;
+    let ok = true;
+    for (const t of texts) {
+      const lines = Math.max(1, Math.ceil((String(t).length * cw) / w));
+      if (lines * lh > h) { ok = false; break; }
+    }
+    if (ok) return fs;
+  }
+  return min;
+}
 async function makePptx() {
   if (!window.PptxGenJS) { toast("مكتبة التصدير ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
   if (!data || !data.settings) { toast("المسابقة لسه ما اتجهّزتش", true); return; }
   const d = data, s = d.settings, list = ranked();
   const pptx = new window.PptxGenJS();
-  pptx.layout = "LAYOUT_WIDE";
+  pptx.layout = "LAYOUT_4x3"; // 10 × 7.5 بوصة، مناسب للبروجكتور
   pptx.rtlMode = true;
   const logo = await logoData().catch(() => null);
+  const W = 10, H = 7.5, TOP = 1.65, BOT = 7.05, AREA = BOT - TOP;
   const C = { red: "6D0000", gold: "F0C048", cream: "FBF3DD", row: "8A1A12", deep: "4A0000" };
   const F = "Arial";
   const base = (slide, sub) => {
     slide.background = { color: C.red };
-    slide.addShape(pptx.ShapeType.rect, { x: 0.15, y: 0.15, w: 13.03, h: 7.2, fill: { color: C.red, transparency: 100 }, line: { color: C.gold, width: 3 } });
-    if (logo) slide.addImage({ data: logo, x: 11.7, y: 0.4, w: 1.3, h: 1.3 });
-    slide.addText("أسرة أبطال الإيمان", { x: 3.2, y: 0.35, w: 8.3, h: 0.8, fontFace: F, fontSize: 34, bold: true, color: C.gold, align: "right", rtlMode: true });
-    slide.addText(sub, { x: 0.5, y: 1.1, w: 11, h: 0.5, fontFace: F, fontSize: 18, color: C.cream, align: "right", rtlMode: true });
+    slide.addShape(pptx.ShapeType.rect, { x: 0.12, y: 0.12, w: W - 0.24, h: H - 0.24, fill: { color: C.red, transparency: 100 }, line: { color: C.gold, width: 3 } });
+    if (logo) slide.addImage({ data: logo, x: 8.45, y: 0.3, w: 1.15, h: 1.15 });
+    slide.addText("أسرة أبطال الإيمان  |  لوحة الصدارة", { x: 0.4, y: 0.3, w: 7.95, h: 0.7, fontFace: F, fontSize: 26, bold: true, color: C.gold, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
+    slide.addText(sub, { x: 0.4, y: 0.98, w: 7.95, h: 0.5, fontFace: F, fontSize: 15, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
   };
-  // سلايد ١: المهام
+
+  // سلايد ١: المهام (كلها في صفحة واحدة)
   const s1 = pptx.addSlide();
   base(s1, "المهام والدرجات");
-  const n = d.tasks.length, cols = n > 12 ? 2 : 1, per = Math.ceil(n / cols) || 1;
-  const rowH = Math.min(0.46, 5.2 / per), colW = cols === 1 ? 12.0 : 6.0, fs = Math.max(11, Math.round(rowH * 38));
+  const n = d.tasks.length, cols = n > 8 ? 2 : 1, per = Math.ceil(n / cols) || 1, gap = 0.07;
+  const rowH = Math.min(0.9, (AREA - gap * (per - 1)) / per), colW = cols === 1 ? 9.2 : 4.5, textW = colW - 1.45;
+  const fs = fitFont(d.tasks.map((t) => t.title), textW, rowH - 0.08, 18, 8);
   d.tasks.forEach((t, i) => {
     const c = Math.floor(i / per), r = i % per;
-    const right = 12.7 - c * (colW + 0.3), x = right - colW, y = 1.85 + r * (rowH + 0.06);
+    const right = 9.6 - c * (colW + 0.2), x = right - colW, y = TOP + r * (rowH + gap);
     s1.addShape(pptx.ShapeType.roundRect, { x, y, w: colW, h: rowH, fill: { color: C.row }, line: { color: C.gold, width: 0.75 }, rectRadius: 0.1 });
-    s1.addText(String(i + 1), { x: right - 0.55, y, w: 0.5, h: rowH, fontFace: F, fontSize: fs, bold: true, color: C.gold, align: "center", valign: "middle", rtlMode: true });
-    s1.addText(t.title, { x: x + 1.1, y, w: colW - 1.8, h: rowH, fontFace: F, fontSize: fs, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
-    s1.addText(String(t.points), { x: x + 0.1, y, w: 0.9, h: rowH, fontFace: F, fontSize: fs + 2, bold: true, color: C.gold, align: "left", valign: "middle" });
+    s1.addText(String(i + 1), { x: right - 0.55, y, w: 0.5, h: rowH, fontFace: F, fontSize: Math.min(20, fs + 2), bold: true, color: C.gold, align: "center", valign: "middle" });
+    s1.addText(t.title, { x: x + 0.9, y, w: textW, h: rowH, fontFace: F, fontSize: fs, color: C.cream, align: "right", valign: "middle", rtlMode: true, margin: 0 });
+    s1.addText(String(t.points), { x: x + 0.08, y, w: 0.75, h: rowH, fontFace: F, fontSize: Math.min(22, fs + 4), bold: true, color: C.gold, align: "left", valign: "middle" });
   });
-  // سلايد ٢: لوحة الصدارة
+
+  // سلايد ٢: لوحة الصدارة (كلها في صفحة واحدة)
   const s2 = pptx.addSlide();
-  base(s2, `لوحة الصدارة · ${todayAr()} · الجايزة: ${s.prize} · ${cdText(s.deadline)}`);
-  const shown = list.slice(0, 16), m = shown.length, cols2 = m > 8 ? 2 : 1, per2 = Math.ceil(m / cols2) || 1;
-  const rh = Math.min(0.62, 5.2 / per2), w2 = cols2 === 1 ? 12.0 : 6.0, fs2 = Math.max(12, Math.round(rh * 34)), total = d.total || 1;
+  base(s2, `${todayAr()}  |  الجايزة: ${s.prize}  |  ${cdText(s.deadline)}`);
+  const shown = list.slice(0, 24), m = shown.length, cols2 = m > 8 ? 2 : 1, per2 = Math.ceil(m / cols2) || 1, gap2 = 0.07;
+  const rh = Math.min(0.72, (AREA - gap2 * (per2 - 1)) / per2), w2 = cols2 === 1 ? 9.2 : 4.5, total = d.total || 1;
+  const dia0 = Math.min(0.42, rh - 0.1), nameW = w2 * 0.46 - dia0 - 0.15;
+  const fs2 = fitFont(shown.map((p) => p.name), nameW, rh - 0.06, 18, 8);
   shown.forEach((p, i) => {
     const c = Math.floor(i / per2), r = i % per2;
-    const right = 12.7 - c * (w2 + 0.3), x = right - w2, y = 1.85 + r * (rh + 0.07);
+    const right = 9.6 - c * (w2 + 0.2), x = right - w2, y = TOP + r * (rh + gap2);
     s2.addShape(pptx.ShapeType.roundRect, { x, y, w: w2, h: rh, fill: { color: C.row }, line: { color: C.gold, width: 0.75 }, rectRadius: 0.1 });
-    s2.addShape(pptx.ShapeType.ellipse, { x: right - 0.62, y: y + (rh - 0.46) / 2, w: 0.46, h: 0.46, fill: { color: i === 0 ? C.gold : C.red }, line: { color: C.gold, width: 1.5 } });
-    s2.addText(String(i + 1), { x: right - 0.62, y: y + (rh - 0.46) / 2, w: 0.46, h: 0.46, fontFace: F, fontSize: 14, bold: true, color: i === 0 ? C.deep : C.gold, align: "center", valign: "middle" });
-    s2.addText(p.name, { x: x + w2 * 0.58, y, w: w2 * 0.32 - 0.1, h: rh, fontFace: F, fontSize: fs2, bold: true, color: C.cream, align: "right", valign: "middle", rtlMode: true, fit: "shrink" });
-    const bx = x + w2 * 0.17, bw = w2 * 0.38, by = y + rh / 2 - 0.09;
-    s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: bw, h: 0.18, fill: { color: C.deep }, rectRadius: 0.08 });
-    if (p.score > 0) s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: Math.max(0.12, bw * Math.min(1, p.score / total)), h: 0.18, fill: { color: C.gold }, rectRadius: 0.08 });
-    s2.addShape(pptx.ShapeType.rect, { x: bx + bw * Math.min(1, s.minPoints / total), y: by - 0.06, w: 0.03, h: 0.3, fill: { color: "FFFFFF" } });
-    s2.addText(String(p.score), { x: x + 0.1, y, w: w2 * 0.15, h: rh, fontFace: F, fontSize: fs2 + 4, bold: true, color: C.gold, align: "left", valign: "middle" });
+    s2.addShape(pptx.ShapeType.ellipse, { x: right - dia0 - 0.08, y: y + (rh - dia0) / 2, w: dia0, h: dia0, fill: { color: i === 0 ? C.gold : C.red }, line: { color: C.gold, width: 1.5 } });
+    s2.addText(String(i + 1), { x: right - dia0 - 0.08, y: y + (rh - dia0) / 2, w: dia0, h: dia0, fontFace: F, fontSize: Math.max(8, Math.min(14, Math.floor(dia0 * 30))), bold: true, color: i === 0 ? C.deep : C.gold, align: "center", valign: "middle", margin: 0 });
+    s2.addText(p.name, { x: x + w2 * 0.54, y, w: nameW, h: rh, fontFace: F, fontSize: fs2, bold: true, color: C.cream, align: "right", valign: "middle", rtlMode: true, margin: 0 });
+    const bx = x + w2 * 0.19, bw = w2 * 0.33, by = y + rh / 2 - 0.08;
+    s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: bw, h: 0.16, fill: { color: C.deep }, rectRadius: 0.07 });
+    if (p.score > 0) s2.addShape(pptx.ShapeType.roundRect, { x: bx, y: by, w: Math.max(0.12, bw * Math.min(1, p.score / total)), h: 0.16, fill: { color: C.gold }, rectRadius: 0.07 });
+    s2.addShape(pptx.ShapeType.rect, { x: bx + bw * Math.min(1, s.minPoints / total), y: by - 0.05, w: 0.03, h: 0.26, fill: { color: "FFFFFF" } });
+    s2.addText(String(p.score), { x: x + 0.08, y, w: w2 * 0.17, h: rh, fontFace: F, fontSize: Math.min(22, fs2 + 4), bold: true, color: C.gold, align: "left", valign: "middle", margin: 0 });
   });
-  if (!shown.length) s2.addText("لسه مفيش متسابقين", { x: 1, y: 3, w: 11.3, h: 1, fontFace: F, fontSize: 28, color: C.cream, align: "center" });
-  if (list.length > shown.length) s2.addText(`و${list.length - shown.length} متسابقين تانيين`, { x: 0.5, y: 7.0, w: 12.3, h: 0.3, fontFace: F, fontSize: 12, color: C.gold, align: "center", rtlMode: true });
-  s2.addText(`خط أبيض = الحد الأدنى (${s.minPoints} من ${d.total})`, { x: 0.5, y: 6.95, w: 4.5, h: 0.3, fontFace: F, fontSize: 11, color: C.cream, align: "left" });
+  if (!shown.length) s2.addText("لسه مفيش متسابقين", { x: 1, y: 3, w: 8, h: 1, fontFace: F, fontSize: 26, color: C.cream, align: "center", rtlMode: true });
+  s2.addText(`الخط الأبيض = الحد الأدنى (${s.minPoints} من ${d.total})` + (list.length > shown.length ? `  |  و${list.length - shown.length} متسابقين تانيين` : ""), { x: 0.4, y: 7.08, w: 9.2, h: 0.25, fontFace: F, fontSize: 10, color: C.cream, align: "center", rtlMode: true, margin: 0 });
   const stamp = new Date().toISOString().slice(0, 10);
   await pptx.writeFile({ fileName: `leaderboard-${stamp}.pptx` });
   toast("نزل الملف");
