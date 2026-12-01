@@ -671,6 +671,7 @@ button.feDot{cursor:pointer}button.feDot:hover{filter:brightness(.96)}
 /* cover day board */
 :root{--k-teal:#E1F5EE;--k-teal-i:#0F5B4A;--k-org:#FDF0E3;--k-org-i:#8A3A0C;--k-grn:#EAF7EE;--k-grn-i:#166534}
 [data-theme="dark"]{--k-teal:#123B33;--k-teal-i:#9FE3CF;--k-org:#45290F;--k-org-i:#FFCFA3;--k-grn:#163824;--k-grn-i:#A7E8BC}
+.dbTop{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.dbTop h2{margin:0}
 .dbDays{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}.dbDays button{font:inherit;font-size:13px;padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .dbDays button small{color:var(--muted)}.dbDays button b{margin-left:6px;font-size:12px;color:var(--ok-ink,#166534)}.dbDays button.hasGap b{color:var(--k-red-i)}
 .dbDays button.on{background:var(--ink);color:var(--card);border-color:var(--ink)}.dbDays button.on small,.dbDays button.on b{color:inherit}
@@ -1514,21 +1515,19 @@ td.isNow{outline:2px solid #F7C948;outline-offset:-2px;position:relative}
     <!-- COVER: everything that needs a decision -->
     <section data-ttp="cover" hidden>
       <div class="card" id="dbCard">
+        <div class="dbTop"><h2>Day board</h2><button class="btn" id="cvFill" type="button">Fill all with suggestions</button></div>
         <div class="dbDays" id="dbDays"></div>
         <div class="dbDesk" id="dbDesk"><div class="dbGridBox" id="dbGridBox"></div><aside class="dbSide" id="dbSide" aria-live="polite"></aside></div>
         <div class="dbPhone" id="dbPhone" hidden></div>
       </div>
       <div class="dbSheet" id="dbSheet" role="dialog" aria-label="Choose who covers" hidden></div>
-      <div class="ttCoverBar">
-        <div class="feSeg" id="cvSeg"><button type="button" data-cv="todo" class="on">To do</button><button type="button" data-cv="all">Everything</button></div>
-        <span class="hint" style="margin:0">Requests, absences and substitutions of the week above, in one list.</span>
-        <button class="btn" id="cvFill" type="button">Fill all with suggestions</button>
-      </div>
+      <!-- the old list of absences with a dropdown each is replaced by the day board above (kept hidden: the board uses the same data) -->
+      <div class="ttCoverBar" hidden><div class="feSeg" id="cvSeg"><button type="button" data-cv="todo" class="on">To do</button><button type="button" data-cv="all">Everything</button></div></div>
       <div class="card" id="reqCard" hidden>
         <h2 id="reqHead">Substitution requests</h2>
         <div id="reqList"></div>
       </div>
-      <div class="card">
+      <div class="card" hidden>
         <h2 id="needHead">Needs cover</h2>
         <div id="needList"></div>
         <p class="hint" style="margin-bottom:0">Suggest picks the free teacher with the most room left and the fewest classes that day.</p>
