@@ -1,8 +1,8 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
-import { requireAdmin } from "./lib";
+import { requireAdmin, sha256Hex } from "./lib";
 import { DEFAULT_THEME } from "./themeShape";
 import type { Theme } from "./themeShape";
 
@@ -408,5 +408,33 @@ export const archivesList = query({
       total: r.total, playersCount: r.playersCount, winner: r.winner ?? null,
       rankedCount: r.ranking.length, top: r.ranking.slice(0, 10),
     }));
+  },
+});
+
+/* ---------- كود المسئول ---------- */
+
+// المسئول يغيّر كوده. بعدها الكود القديم (وحتى ADMIN_CODE) مبيشتغلش، وهو بس اللي يعرف الجديد.
+export const changeAdminCode = mutation({
+  args: { code: v.string(), newCode: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const next = a.newCode.trim();
+    if (next.length < 6) throw new ConvexError("الكود لازم يكون ٦ حروف أو أرقام على الأقل");
+    if (next.length > 64) throw new ConvexError("الكود طويل أوي");
+    if (next === a.code.trim()) throw new ConvexError("ده نفس الكود الحالي");
+    const s = await ensureSettings(ctx);
+    if (next === s.servantCode) throw new ConvexError("لازم يختلف عن كود الخدام");
+    const salt = Array.from(crypto.getRandomValues(new Uint8Array(16))).map((b) => b.toString(16).padStart(2, "0")).join("");
+    await ctx.db.patch(s._id, { adminSalt: salt, adminHash: await sha256Hex(salt + next) });
+  },
+});
+
+// للطوارئ بس لو نسيت الكود: بتتشغّل من التيرمنال، ومحدش يقدر يناديها من الموقع.
+// بترجّع كود المسئول لقيمة ADMIN_CODE. الأمر: npx convex run admin:resetAdminCode --prod
+export const resetAdminCode = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const s = await ctx.db.query("settings").first();
+    if (s) await ctx.db.patch(s._id, { adminSalt: undefined, adminHash: undefined });
   },
 });

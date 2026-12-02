@@ -78,11 +78,11 @@ let tab = "confirm", sel = null, kq = "", loginError = "", presentIdx = -1;
 let themeDraft = null, cachedTheme = null;
 try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
 const open = new Set();
-const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null };
+const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null, a1: "", a2: "" };
 let unsubRole = null, unsubCode = null, unsubLog = null, unsubArch = null, pending = false;
 let logData = null, archData = null, logQ = "", logOnlyRemoved = false, meQ = "";
 let lastUndo = null, undoTimer = null, confirmNew = false, confirmTimer = null, backupBusy = false;
-let seenQ = null, seenMin = null;
+let seenQ = null, seenMin = null, codeSwitch = false;
 
 const saveSession = () => {
   try {
@@ -196,6 +196,7 @@ function watchRole() {
   if (!session) { role = null; return; }
   role = undefined;
   unsubRole = client.onUpdate(api.board.role, { code: session.code }, (r) => {
+    if (r === null && codeSwitch) return; // المسئول بيغيّر كوده دلوقتي
     role = r;
     if (r === null) { loginError = "الكود مش صح"; session = null; saveSession(); }
     if (r === "admin" && !unsubCode) {
@@ -485,6 +486,7 @@ function settingsTab(d) {
       h("div", { class: "two" },
         h("button", { class: "btn primary", type: "button", text: "غيّر الكود", onclick: async () => { if (!nc.value.trim()) { toast("اكتب الكود الجديد الأول", true); return; } if (await call(api.admin.setServantCode, { code: session.code, newCode: nc.value }, "اتغيّر الكود")) draft.newCode = ""; } }),
         h("button", { class: "btn", type: "button", text: "كود عشوائي", onclick: () => call(api.admin.setServantCode, { code: session.code, newCode: "" }, "اتعمل كود جديد") })))),
+    adminCodeCard(),
   ];
 }
 const nk = (x) => String(x).replace(/\s+/g, " ").trim().toLowerCase();
@@ -515,6 +517,30 @@ async function importNames(file, existing) {
     catch (e) { toast(errMsg(e), true); break; }
   }
   toast(`اتضاف ${fmt(ok)} اسم`);
+}
+function adminCodeCard() {
+  const a1 = h("input", { id: "a1", type: "password", autocomplete: "new-password", value: draft.a1, placeholder: "الكود الجديد (٦ على الأقل)", oninput: (e) => { draft.a1 = e.target.value; } });
+  const a2 = h("input", { id: "a2", type: "password", autocomplete: "new-password", value: draft.a2, placeholder: "اكتبه تاني للتأكيد", oninput: (e) => { draft.a2 = e.target.value; } });
+  const save = async () => {
+    const n = a1.value.trim();
+    if (n.length < 6) { toast("الكود لازم يكون ٦ حروف أو أرقام على الأقل", true); return; }
+    if (n !== a2.value.trim()) { toast("الكودين مش زي بعض", true); return; }
+    codeSwitch = true;
+    try {
+      await client.mutation(api.admin.changeAdminCode, { code: session.code, newCode: n });
+      session = { name: session.name, code: n };
+      saveSession();
+      draft.a1 = draft.a2 = "";
+      toast("اتغيّر كود المسئول. الكود الجديد هو اللي هتدخل بيه من دلوقتي");
+    } catch (e) { toast(errMsg(e), true); codeSwitch = false; return; }
+    codeSwitch = false;
+    watchRole();
+    render();
+  };
+  return h("section", { class: "card" }, h("h2", { text: "كود المسئول" }), h("form", { class: "form", onsubmit: (e) => { e.preventDefault(); save(); } },
+    h("p", { class: "hint", text: "ده الكود بتاعك انت بس، مختلف عن كود الخدام. بعد ما تغيّره الكود القديم بيقف يشتغل. اكتب كود قوي (حروف وأرقام) ومتشاركوش مع حد." }),
+    h("label", { for: "a1", text: "الكود الجديد" }), a1, a2,
+    h("div", {}, h("button", { class: "btn primary", type: "submit", text: "غيّر كود المسئول" }))));
 }
 function playersTab(d) {
   const inp = h("input", { id: "pn", type: "text", value: draft.pname, placeholder: "اسم المتسابق", oninput: (e) => { draft.pname = e.target.value; } });

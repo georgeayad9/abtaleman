@@ -11,6 +11,9 @@ export default defineSchema({
     servantCode: v.string(),
     theme: v.optional(themeValidator),
     logsFrom: v.optional(v.number()),
+    // كود المسئول بعد ما يغيّره: بنخزّن بصمة (hash) بس، مش الكود نفسه
+    adminSalt: v.optional(v.string()),
+    adminHash: v.optional(v.string()),
   }),
   tasks: defineTable({
     title: v.string(),
