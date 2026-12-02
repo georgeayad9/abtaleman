@@ -10,6 +10,7 @@ export default defineSchema({
     deadline: v.optional(v.number()),
     servantCode: v.string(),
     theme: v.optional(themeValidator),
+    logsFrom: v.optional(v.number()),
   }),
   tasks: defineTable({
     title: v.string(),
@@ -27,4 +28,29 @@ export default defineSchema({
   })
     .index("by_player", ["playerId"])
     .index("by_task", ["taskId"]),
+  // سجل النشاط: كل تأكيد أو إلغاء، بالأسماء مكتوبة عشان يفضل مفهوم حتى لو اتمسح المتسابق
+  logs: defineTable({
+    at: v.number(),
+    by: v.string(),
+    playerId: v.optional(v.id("players")),
+    taskId: v.optional(v.id("tasks")),
+    playerName: v.string(),
+    taskTitle: v.string(),
+    points: v.number(),
+    action: v.union(v.literal("add"), v.literal("remove")),
+    via: v.optional(v.string()),
+    origAt: v.optional(v.number()),
+  }).index("by_at", ["at"]),
+  // أرشيف المسابقات اللي خلصت
+  archives: defineTable({
+    name: v.string(),
+    endedAt: v.number(),
+    prize: v.string(),
+    minPoints: v.number(),
+    total: v.number(),
+    playersCount: v.number(),
+    winner: v.optional(v.string()),
+    tasks: v.array(v.object({ title: v.string(), points: v.number() })),
+    ranking: v.array(v.object({ name: v.string(), score: v.number(), tasksDone: v.number() })),
+  }),
 });

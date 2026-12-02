@@ -1,5 +1,6 @@
 import { query, mutation } from "./_generated/server";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
 import { requireAdmin } from "./lib";
 import { DEFAULT_THEME } from "./themeShape";
@@ -251,5 +252,161 @@ export const clearThemeFile = mutation({
       delete next.logoFile;
     }
     await ctx.db.patch(s._id, { theme: next });
+  },
+});
+
+/* ---------- سجل النشاط (للمسئول بس) ---------- */
+
+async function findCompletion(ctx: MutationCtx | QueryCtx, playerId: Id<"players">, taskId: Id<"tasks">) {
+  return await ctx.db
+    .query("completions")
+    .withIndex("by_player", (q) => q.eq("playerId", playerId))
+    .filter((q) => q.eq(q.field("taskId"), taskId))
+    .first();
+}
+
+export const activityLog = query({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ctx.db.query("settings").first();
+    const from = s?.logsFrom ?? 0;
+    const logs = await ctx.db
+      .query("logs")
+      .withIndex("by_at", (q) => q.gt("at", from))
+      .order("desc")
+      .take(300);
+    const out = [];
+    for (const l of logs) {
+      // current: هل المهمة متأكدة دلوقتي؟ (null = المتسابق أو المهمة اتمسحت)
+      let current: boolean | null = null;
+      const pid = l.playerId, tid = l.taskId;
+      if (pid && tid) {
+        const p = await ctx.db.get(pid);
+        const t = await ctx.db.get(tid);
+        if (p && t) current = !!(await findCompletion(ctx, pid, tid));
+      }
+      out.push({
+        id: l._id, at: l.at, by: l.by, player: l.playerName, task: l.taskTitle,
+        points: l.points, action: l.action, via: l.via ?? null, current,
+      });
+    }
+    return out;
+  },
+});
+
+// المسئول يرجّع اللي خادم شاله، أو يلغي اللي خادم أكّده
+export const restoreLog = mutation({
+  args: { code: v.string(), logId: v.id("logs"), by: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const l = await ctx.db.get(a.logId);
+    if (!l || !l.playerId || !l.taskId) throw new ConvexError("السجل ده مش قابل للاسترجاع");
+    const player = await ctx.db.get(l.playerId);
+    const task = await ctx.db.get(l.taskId);
+    if (!player || !task) throw new ConvexError("المتسابق أو المهمة اتمسحت");
+    const existing = await findCompletion(ctx, l.playerId, l.taskId);
+    const who = a.by.trim().slice(0, 40) || "المسئول";
+    const now = Date.now();
+    if (l.action === "remove") {
+      if (existing) throw new ConvexError("المهمة دي متأكدة فعلاً");
+      await ctx.db.insert("completions", { playerId: l.playerId, taskId: l.taskId, by: l.by, at: l.origAt ?? now });
+      await ctx.db.insert("logs", {
+        at: now, by: who, playerId: l.playerId, taskId: l.taskId,
+        playerName: player.name, taskTitle: task.title, points: task.points, action: "add", via: "restore",
+      });
+    } else {
+      if (!existing) throw new ConvexError("المهمة دي مش متأكدة دلوقتي");
+      await ctx.db.delete(existing._id);
+      await ctx.db.insert("logs", {
+        at: now, by: who, playerId: l.playerId, taskId: l.taskId,
+        playerName: player.name, taskTitle: task.title, points: task.points, action: "remove", via: "restore",
+        origAt: existing.at,
+      });
+    }
+  },
+});
+
+/* ---------- النسخة الاحتياطية ---------- */
+
+export const exportAll = query({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ctx.db.query("settings").first();
+    const tasks = (await ctx.db.query("tasks").collect()).sort((x, y) => x.order - y.order);
+    const players = await ctx.db.query("players").collect();
+    const comps = await ctx.db.query("completions").collect();
+    const logs = await ctx.db.query("logs").withIndex("by_at").order("desc").take(5000);
+    const archives = await ctx.db.query("archives").collect();
+    const pn = new Map(players.map((p) => [p._id as string, p.name]));
+    const tn = new Map(tasks.map((t) => [t._id as string, t]));
+    return {
+      exportedAt: Date.now(),
+      settings: s ? { prize: s.prize, minPoints: s.minPoints, deadline: s.deadline ?? null } : null,
+      tasks: tasks.map((t) => ({ title: t.title, points: t.points })),
+      players: players.map((p) => p.name),
+      completions: comps
+        .filter((c) => pn.has(c.playerId) && tn.has(c.taskId))
+        .map((c) => ({ player: pn.get(c.playerId) as string, task: (tn.get(c.taskId) as { title: string }).title, points: (tn.get(c.taskId) as { points: number }).points, by: c.by, at: c.at })),
+      logs: logs.map((l) => ({ at: l.at, by: l.by, player: l.playerName, task: l.taskTitle, points: l.points, action: l.action, via: l.via ?? null })),
+      archives: archives.map((r) => ({ name: r.name, endedAt: r.endedAt, prize: r.prize, minPoints: r.minPoints, total: r.total, playersCount: r.playersCount, winner: r.winner ?? null, tasks: r.tasks, ranking: r.ranking })),
+    };
+  },
+});
+
+/* ---------- مسابقة جديدة + الأرشيف ---------- */
+
+export const startNewContest = mutation({
+  args: { code: v.string(), name: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    const tasks = await ctx.db.query("tasks").collect();
+    const players = await ctx.db.query("players").collect();
+    const comps = await ctx.db.query("completions").collect();
+    if (!comps.length) throw new ConvexError("المسابقة الحالية لسه مفيهاش أي درجات");
+    const pts = new Map(tasks.map((t) => [t._id as string, t.points]));
+    const per = new Map<string, { score: number; n: number; last: number }>();
+    for (const c of comps) {
+      if (!pts.has(c.taskId)) continue;
+      const cur = per.get(c.playerId) ?? { score: 0, n: 0, last: 0 };
+      cur.score += pts.get(c.taskId) as number;
+      cur.n += 1;
+      cur.last = Math.max(cur.last, c.at);
+      per.set(c.playerId, cur);
+    }
+    const ranking = players
+      .map((p) => ({ name: p.name, ...(per.get(p._id) ?? { score: 0, n: 0, last: 0 }) }))
+      .filter((r) => r.score > 0)
+      .sort((x, y) => y.score - x.score || x.last - y.last || x.name.localeCompare(y.name, "ar"));
+    const now = Date.now();
+    const winner = ranking.length && ranking[0].score >= s.minPoints ? ranking[0].name : undefined;
+    await ctx.db.insert("archives", {
+      name: a.name.trim().slice(0, 80) || "مسابقة",
+      endedAt: now,
+      prize: s.prize,
+      minPoints: s.minPoints,
+      total: tasks.reduce((x, t) => x + t.points, 0),
+      playersCount: players.length,
+      winner,
+      tasks: [...tasks].sort((x, y) => x.order - y.order).map((t) => ({ title: t.title, points: t.points })),
+      ranking: ranking.slice(0, 400).map((r) => ({ name: r.name, score: r.score, tasksDone: r.n })),
+    });
+    for (const c of comps) await ctx.db.delete(c._id);
+    await ctx.db.patch(s._id, { logsFrom: now, deadline: undefined });
+  },
+});
+
+export const archivesList = query({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const rows = await ctx.db.query("archives").order("desc").take(30);
+    return rows.map((r) => ({
+      id: r._id, name: r.name, endedAt: r.endedAt, prize: r.prize, minPoints: r.minPoints,
+      total: r.total, playersCount: r.playersCount, winner: r.winner ?? null,
+      rankedCount: r.ranking.length, top: r.ranking.slice(0, 10),
+    }));
   },
 });

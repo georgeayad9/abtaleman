@@ -78,8 +78,11 @@ let tab = "confirm", sel = null, kq = "", loginError = "", presentIdx = -1;
 let themeDraft = null, cachedTheme = null;
 try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
 const open = new Set();
-const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "" };
-let unsubRole = null, unsubCode = null, pending = false;
+const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null };
+let unsubRole = null, unsubCode = null, unsubLog = null, unsubArch = null, pending = false;
+let logData = null, archData = null, logQ = "", logOnlyRemoved = false, meQ = "";
+let lastUndo = null, undoTimer = null, confirmNew = false, confirmTimer = null, backupBusy = false;
+let seenQ = null, seenMin = null;
 
 const saveSession = () => {
   try {
@@ -186,8 +189,10 @@ async function call(fn, args, okMsg) {
 function watchRole() {
   if (unsubRole) unsubRole();
   if (unsubCode) unsubCode();
-  unsubRole = unsubCode = null;
-  servantCode = null;
+  if (unsubLog) unsubLog();
+  if (unsubArch) unsubArch();
+  unsubRole = unsubCode = unsubLog = unsubArch = null;
+  servantCode = null; logData = null; archData = null;
   if (!session) { role = null; return; }
   role = undefined;
   unsubRole = client.onUpdate(api.board.role, { code: session.code }, (r) => {
@@ -195,6 +200,8 @@ function watchRole() {
     if (r === null) { loginError = "الكود مش صح"; session = null; saveSession(); }
     if (r === "admin" && !unsubCode) {
       unsubCode = client.onUpdate(api.admin.servantCode, { code: session.code }, (c) => { servantCode = c; scheduleRender(); }, () => {});
+      unsubLog = client.onUpdate(api.admin.activityLog, { code: session.code }, (l) => { logData = l; scheduleRender(); }, () => {});
+      unsubArch = client.onUpdate(api.admin.archivesList, { code: session.code }, (l) => { archData = l; scheduleRender(); }, () => {});
     }
     scheduleRender();
   }, () => {});
@@ -203,6 +210,8 @@ function watchRole() {
 function ranked() {
   return [...data.players].sort((a, b) => b.score - a.score || a.lastAt - b.lastAt || a.name.localeCompare(b.name, "ar"));
 }
+
+const activeRanked = () => ranked().filter((p) => p.score > 0);
 
 /* ---------- الأجزاء المشتركة ---------- */
 function header(sub, extra) {
@@ -237,13 +246,27 @@ function podium(list) {
         h("div", { class: "s", text: fmt(top[i].score) }),
         h("div", { class: "b" })))));
 }
-function boardCard(d, list, editable) {
+function taskChecks(d, p) {
+  const done = new Map(p.done.map((x) => [x.t, x.by]));
+  return h("div", { class: "detail" }, ...d.tasks.map((t) => {
+    const by = done.get(t.id);
+    return h("div", { class: "t" }, h("span", { class: "mk" + (by !== undefined ? " on" : ""), text: by !== undefined ? "✓" : "" }),
+      h("span", { class: by !== undefined ? "" : "miss", text: t.title + (by ? ` (أكّدها ${by})` : "") }), h("span", { class: "pts", text: fmt(t.points) }));
+  }));
+}
+function boardCard(d, list) {
   const total = d.total || 1, min = d.settings.minPoints;
   const card = h("section", { class: "card board-c" }, h("h2", { text: "الترتيب" }));
-  if (!list.length) { card.appendChild(h("div", { class: "empty", text: "لسه مفيش متسابقين." })); return card; }
+  const waiting = d.players.length - list.length;
+  if (!list.length) {
+    const first = d.tasks.length ? Math.min(...d.tasks.map((t) => t.points)) : 0;
+    card.appendChild(h("div", { class: "empty", text: first ? `مستنيين أول واحد ياخد ${fmt(first)} درجات 🏁` : "لسه مفيش متسابقين." }));
+    if (waiting > 0) card.appendChild(h("p", { class: "note", text: `${fmt(waiting)} متسابق لسه ما أخدوش درجات. دوّر على اسمك فوق عشان تشوف مهامك.` }));
+    return card;
+  }
   card.appendChild(h("p", { class: "note", text: "اضغط على الاسم عشان تشوف المهام اللي خلّصها. لو نفس الدرجة، الأسبق في الوصول بيتقدّم." }));
   list.forEach((p, i) => {
-    const ok = p.score >= min, isOpen = open.has(p.id), done = new Map(p.done.map((x) => [x.t, x.by]));
+    const ok = p.score >= min, isOpen = open.has(p.id);
     const head = h("button", { class: "head", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(p.id) : open.add(p.id); render(); } },
       h("span", { class: "rank" + (i < 3 ? ` r${i + 1}` : ""), text: fmt(i + 1) }),
       h("span", {},
@@ -252,16 +275,59 @@ function boardCard(d, list, editable) {
         h("span", { class: "status" + (ok ? " ok" : ""), text: ok ? "وصل للحد الأدنى وبيتنافس على الجايزة" : `ناقصه ${fmt(min - p.score)} درجة للحد الأدنى` })),
       h("span", { class: "score" }, h("b", { text: fmt(p.score) }), h("span", { text: `من ${fmt(total)}` })));
     const row = h("div", { class: "row" }, head);
-    if (isOpen) {
-      row.appendChild(h("div", { class: "detail" }, ...d.tasks.map((t) => {
-        const by = done.get(t.id);
-        return h("div", { class: "t" }, h("span", { class: "mk" + (by !== undefined ? " on" : ""), text: by !== undefined ? "✓" : "" }),
-          h("span", { class: by !== undefined ? "" : "miss", text: t.title + (by ? ` (أكّدها ${by})` : "") }), h("span", { class: "pts", text: fmt(t.points) }));
-      })));
-    }
+    if (isOpen) row.appendChild(taskChecks(d, p));
     card.appendChild(row);
   });
+  if (waiting > 0) card.appendChild(h("p", { class: "note", text: `و${fmt(waiting)} متسابق لسه ما أخدوش درجات. دوّر على اسمك فوق عشان تشوف مهامك.` }));
   return card;
+}
+// المخدوم يدوّر على اسمه ويشوف خلّص كام مهمة (حتى لو لسه صفر)
+function selfCard(d) {
+  const players = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  const rank = new Map(activeRanked().map((p, i) => [p.id, i + 1]));
+  const min = d.settings.minPoints, out = h("div", { class: "plist" });
+  const paint = () => {
+    const q = arNorm(meQ);
+    out.textContent = "";
+    if (q.length < 2) { out.appendChild(h("p", { class: "hint", text: "اكتب أول حرفين من اسمك" })); return; }
+    const hits = players.filter((x) => arNorm(x.name).includes(q));
+    if (!hits.length) { out.appendChild(h("p", { class: "hint", text: "مفيش اسم بالشكل ده، جرّب تكتبه بطريقة تانية" })); return; }
+    hits.slice(0, 5).forEach((p) => {
+      const key = "me:" + p.id, isOpen = open.has(key) || hits.length === 1;
+      const n = p.done.length;
+      const line = `خلّص ${fmt(n)} من ${fmt(d.tasks.length)} مهمة · ${fmt(p.score)} درجة · ` +
+        (p.score <= 0 ? "لسه ما أخدش درجات" : `المركز ${fmt(rank.get(p.id))}`) + (p.score >= min ? " · وصل للحد الأدنى ✓" : ` · ناقصه ${fmt(min - p.score)} للحد الأدنى`);
+      const det = h("div", { hidden: !isOpen }, taskChecks(d, p));
+      const chev = h("span", { class: "chev", text: isOpen ? "▲" : "▼" });
+      out.appendChild(h("div", { class: "merow" },
+        h("button", { class: "pbtn", type: "button", "aria-expanded": String(isOpen), onclick: () => { const o = det.hidden; det.hidden = !o; chev.textContent = o ? "▲" : "▼"; o ? open.add(key) : open.delete(key); } },
+          h("span", {}, h("b", { text: p.name }), h("small", { text: line })), chev), det));
+    });
+    if (hits.length > 5) out.appendChild(h("p", { class: "hint", text: `و${fmt(hits.length - 5)} أسماء تانية، اكتب أكتر عشان تضيّق` }));
+  };
+  const inp = h("input", { type: "search", value: meQ, placeholder: "اكتب اسمك وشوف خلّصت كام مهمة", autocomplete: "off", "aria-label": "دوّر على اسمك", oninput: (e) => { meQ = e.target.value; paint(); } });
+  paint();
+  return h("section", { class: "card me-c" }, h("h2", { text: "شوف تقدّمك" }), h("div", { class: "form" }, inp), out);
+}
+// الأسرع صعوداً: أكتر درجات اتكسبت في آخر ٧ أيام
+function risersCard(d) {
+  const rs = d.players.filter((p) => p.week > 0).sort((a, b) => b.week - a.week || b.score - a.score || a.lastAt - b.lastAt).slice(0, 3);
+  if (!rs.length) return null;
+  return h("section", { class: "card risers-c" }, h("h2", { text: "الأسرع صعوداً 🔥" }),
+    h("p", { class: "note", text: "أكتر درجات اتكسبت في آخر ٧ أيام." }),
+    ...rs.map((p, i) => h("div", { class: "riser" }, h("span", { class: "rn", text: fmt(i + 1) }), h("span", { class: "grow", text: p.name }), h("b", { text: `+${fmt(p.week)}` }))));
+}
+// تنبيه قبل الموعد النهائي
+function deadlineWarn(d) {
+  const dl = d.settings.deadline;
+  if (!dl) return null;
+  const ms = dl - Date.now();
+  if (ms <= 0) return null;
+  const days = Math.ceil(ms / 864e5);
+  if (days > 3) return null;
+  const hrs = Math.max(1, Math.floor(ms / 36e5));
+  const text = ms < 864e5 ? `⏰ النهارده آخر يوم! باقي حوالي ${fmt(hrs)} ساعة` : days === 2 ? "⏳ باقي يومين على نهاية المسابقة!" : `⏳ باقي ${fmt(days)} أيام على نهاية المسابقة`;
+  return h("div", { class: "warn" + (ms < 864e5 ? " urgent" : ""), role: "status", text });
 }
 function tasksCard(d) {
   const ol = h("ol", { class: "tasks" }, ...d.tasks.map((t) =>
@@ -277,9 +343,9 @@ function feedCard(d) {
   return c;
 }
 function mainBoard(d) {
-  const list = ranked();
-  return [strip(d), winnerBanner(d, list),
-    h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
+  const list = activeRanked();
+  return [strip(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
+    h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, risersCard(d), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
 }
 function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
 
@@ -319,7 +385,7 @@ function whoBar() {
 }
 function tabsBar() {
   const tabs = [["confirm", "تأكيد المهام"]];
-  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["theme", "المظهر"], ["players", "المتسابقين"], ["present", "العرض والتحميل"]);
+  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["theme", "المظهر"], ["players", "المتسابقين"], ["log", "سجل النشاط"], ["backup", "النسخ والأرشيف"], ["present", "العرض والتحميل"]);
   return h("div", { class: "tabs", role: "tablist" }, ...tabs.map(([k, label]) =>
     h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(tab === k), text: label, onclick: () => { tab = k; render(); } })));
 }
@@ -346,7 +412,7 @@ function confirmTab(d) {
       oninput: (e) => { kq = e.target.value; paint(); },
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); const hits = paint(); if (hits.length) pick(hits[0]); } } });
     paint();
-    return [h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
+    return [undoBar(), h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
   }
   const done = new Map(p.done.map((x) => [x.t, x.by]));
   const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
@@ -356,10 +422,31 @@ function confirmTab(d) {
     ...d.tasks.map((t) => {
       const by = done.get(t.id), on = by !== undefined;
       return h("label", { class: "chk" },
-        h("input", { type: "checkbox", checked: on, onchange: (e) => call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: e.target.checked }, e.target.checked ? "اتأكدت ✓" : "اتلغت") }),
+        h("input", { type: "checkbox", checked: on, onchange: async (e) => {
+          const want = e.target.checked, box = e.target;
+          if (await call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: want }, want ? "اتأكدت ✓" : "اتلغت")) setUndo({ pid: p.id, tid: t.id, want, name: p.name, task: t.title });
+          else box.checked = !want;
+        } }),
         h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
     }));
-  return [bar, card];
+  return [undoBar(), bar, card];
+}
+function setUndo(u) {
+  lastUndo = u;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { lastUndo = null; scheduleRender(); }, 12000);
+  scheduleRender();
+}
+function undoBar() {
+  if (!lastUndo) return null;
+  const u = lastUndo;
+  return h("div", { class: "undo", role: "status" },
+    h("span", { class: "grow", text: `${u.name}: ${u.want ? "اتأكدت" : "اتلغت"} «${u.task}»` }),
+    h("button", { class: "btn small", type: "button", text: "تراجع", onclick: async () => {
+      lastUndo = null; clearTimeout(undoTimer);
+      await call(api.board.confirm, { code: session.code, by: session.name, playerId: u.pid, taskId: u.tid, done: !u.want, via: "undo" }, "اتراجعت");
+      render();
+    } }));
 }
 function tasksTab(d) {
   const text = draft.tasks ?? d.tasks.map((t) => `${t.title} - ${fmt(t.points)}`).join("\n");
@@ -446,6 +533,109 @@ function playersTab(d) {
       h("div", { class: "form" }, h("label", { for: "pn", text: "إضافة اسم واحد" }), inp, h("div", {}, h("button", { class: "btn primary", type: "button", text: "إضافة", onclick: add }))),
       ...names.map((p) => h("div", { class: "srow" }, h("span", { class: "grow", text: p.name }), h("span", { class: "hint", text: `${fmt(p.score)} درجة` }),
         h("button", { class: "btn danger small", type: "button", text: "حذف", onclick: async () => { if (confirm(`تحذف ${p.name} وكل تأكيداته؟`)) { open.delete(p.id); await call(api.admin.removePlayer, { code: session.code, playerId: p.id }, "اتحذف"); } } })))),
+  ];
+}
+
+/* ---------- سجل النشاط (للمسئول) ---------- */
+const stamp = (at) => new Date(at).toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" });
+function logTab() {
+  if (!logData) return [stateCard("بيحمّل السجل…")];
+  const per = new Map();
+  logData.forEach((l) => per.set(l.by, (per.get(l.by) || 0) + 1));
+  const chips = h("div", { class: "chips" },
+    h("button", { class: "btn small" + (logOnlyRemoved ? " gold" : ""), type: "button", text: "اللي اتشالت بس", onclick: () => { logOnlyRemoved = !logOnlyRemoved; render(); } }),
+    ...[...per.entries()].map(([name, n]) => h("button", { class: "btn small" + (arNorm(logQ) === arNorm(name) ? " gold" : ""), type: "button", text: `${name} (${fmt(n)})`, onclick: () => { logQ = arNorm(logQ) === arNorm(name) ? "" : name; render(); } })));
+  const list = h("div", {});
+  const paint = () => {
+    const q = arNorm(logQ);
+    list.textContent = "";
+    const rows = logData.filter((l) => (!logOnlyRemoved || l.action === "remove") && (!q || arNorm(`${l.by} ${l.player} ${l.task}`).includes(q)));
+    if (!rows.length) { list.appendChild(h("div", { class: "empty", text: logData.length ? "مفيش نتايج بالفلتر ده." : "لسه مفيش نشاط." })); return; }
+    rows.forEach((l) => {
+      const add = l.action === "add";
+      const act = l.via === "undo" ? " (تراجع)" : l.via === "restore" ? " (استرجاع من المسئول)" : "";
+      let side;
+      if (l.current === null) side = h("span", { class: "hint", text: "اتمسح المتسابق أو المهمة" });
+      else if ((add && l.current === false) || (!add && l.current === true)) side = h("span", { class: "hint", text: add ? "اتلغت بعد كده" : "متأكدة دلوقتي" });
+      else side = h("button", { class: "btn small" + (add ? "" : " gold"), type: "button", text: add ? "إلغاء التأكيد" : "رجّعها", onclick: () => call(api.admin.restoreLog, { code: session.code, logId: l.id, by: session.name }, add ? "اتلغى" : "اترجعت") });
+      list.appendChild(h("div", { class: "logrow " + (add ? "ad" : "rm") },
+        h("div", { class: "grow" },
+          h("div", {}, h("b", { text: l.by }), ` ${add ? "أكّد" : "شال"} «${l.task}» ${add ? "لـ" : "من"} `, h("b", { text: l.player }), ` (${add ? "+" : "−"}${fmt(l.points)})${act}`),
+          h("small", { class: "hint", text: `${stamp(l.at)} · ${ago(l.at)}` })),
+        side));
+    });
+  };
+  const inp = h("input", { type: "search", value: logQ, placeholder: "دوّر باسم خادم أو مخدوم أو مهمة", autocomplete: "off", "aria-label": "بحث في السجل", oninput: (e) => { logQ = e.target.value; paint(); } });
+  paint();
+  return [h("section", { class: "card" }, h("h2", { text: "سجل النشاط" }), h("div", { class: "form" },
+    h("p", { class: "hint", text: "كل تأكيد أو إلغاء بيتسجّل هنا بالخادم والوقت. لو خادم شال حاجة بالغلط تقدر ترجّعها بضغطة. السجل ده للمسئول بس. آخر ٣٠٠ حركة." }),
+    inp, chips), list)];
+}
+
+/* ---------- النسخ الاحتياطي والأرشيف ---------- */
+function downloadBlob(name, blob) {
+  const a = h("a", { href: URL.createObjectURL(blob), download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+async function exportBackup(kind) {
+  if (backupBusy) return;
+  backupBusy = true;
+  try {
+    const d = await client.query(api.admin.exportAll, { code: session.code });
+    const day = new Date().toISOString().slice(0, 10);
+    if (kind === "json") {
+      downloadBlob(`leaderboard-backup-${day}.json`, new Blob([JSON.stringify(d, null, 2)], { type: "application/json" }));
+    } else {
+      if (!window.XLSX) { toast("مكتبة الإكسل ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
+      const X = window.XLSX, sc = new Map(d.players.map((n) => [n, { n: 0, s: 0 }]));
+      d.completions.forEach((c) => { const r = sc.get(c.player) || { n: 0, s: 0 }; r.n += 1; r.s += c.points; sc.set(c.player, r); });
+      const rank = [...sc.entries()].sort((a, b) => b[1].s - a[1].s || a[0].localeCompare(b[0], "ar")).map(([name, r], i) => ({ "الترتيب": i + 1, "الاسم": name, "الدرجة": r.s, "عدد المهام": r.n }));
+      const wb = X.utils.book_new();
+      const add = (name, rows) => X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rows.length ? rows : [{ "—": "فاضي" }]), name);
+      add("الترتيب", rank);
+      add("الإنجازات", d.completions.map((c) => ({ "المتسابق": c.player, "المهمة": c.task, "الدرجة": c.points, "أكّدها": c.by, "الوقت": stamp(c.at) })));
+      add("السجل", d.logs.map((l) => ({ "الوقت": stamp(l.at), "الخادم": l.by, "المتسابق": l.player, "المهمة": l.task, "الإجراء": l.action === "add" ? "تأكيد" : "إلغاء", "الدرجة": l.points })));
+      add("الأرشيف", d.archives.map((r) => ({ "المسابقة": r.name, "التاريخ": stamp(r.endedAt), "الجايزة": r.prize, "الفايز": r.winner || "—", "عدد المتسابقين": r.playersCount })));
+      wb.Workbook = { Views: [{ RTL: true }] };
+      X.writeFile(wb, `leaderboard-${day}.xlsx`);
+    }
+    toast("نزلت النسخة");
+  } catch (e) { toast(errMsg(e), true); }
+  finally { backupBusy = false; }
+}
+function backupTab(d) {
+  const nm = h("input", { id: "cn", type: "text", value: draft.cname ?? `مسابقة ${todayAr()}`, oninput: (e) => { draft.cname = e.target.value; } });
+  const go = h("button", { class: "btn" + (confirmNew ? " danger" : " primary"), type: "button", text: confirmNew ? "أيوه، أرشف وابدأ من الصفر" : "ابدأ مسابقة جديدة", onclick: async () => {
+    if (!confirmNew) { confirmNew = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirmNew = false; render(); }, 8000); render(); return; }
+    confirmNew = false; clearTimeout(confirmTimer);
+    if (await call(api.admin.startNewContest, { code: session.code, name: nm.value }, "اتأرشفت المسابقة واتصفّر العدّاد")) { draft.cname = null; open.clear(); }
+    render();
+  } });
+  const arch = (archData || []).map((r) => {
+    const key = "ar:" + r.id, isOpen = open.has(key);
+    return h("div", { class: "row" },
+      h("button", { class: "head arch", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(key) : open.add(key); render(); } },
+        h("span", { class: "rank", text: "🏆" }),
+        h("span", {}, h("span", { class: "name", text: r.name }), h("span", { class: "status", text: `${stamp(r.endedAt)} · الجايزة: ${r.prize} · الفايز: ${r.winner || "محدش وصل للحد الأدنى"}` })),
+        h("span", { class: "score" }, h("b", { text: fmt(r.rankedCount) }), h("span", { text: "أخدوا درجات" }))),
+      isOpen ? h("div", { class: "detail" }, ...r.top.map((x, i) => h("div", { class: "t" }, h("span", { class: "mk on", text: fmt(i + 1) }), h("span", { text: x.name }), h("span", { class: "pts", text: `${fmt(x.score)} من ${fmt(r.total)}` }))),
+        r.rankedCount > r.top.length ? h("p", { class: "hint", text: `ده أعلى ${fmt(r.top.length)}. الترتيب الكامل في ملف النسخة الاحتياطية.` }) : null) : null);
+  });
+  return [
+    h("section", { class: "card" }, h("h2", { text: "نسخة احتياطية" }), h("div", { class: "form" },
+      h("p", { class: "hint", text: "نزّل كل البيانات (المتسابقين والمهام والتأكيدات والسجل والأرشيف). خلّي نسخة عندك قبل أي تعديل كبير." }),
+      h("div", { class: "two" },
+        h("button", { class: "btn gold", type: "button", text: "نزّل نسخة كاملة (JSON)", onclick: () => exportBackup("json") }),
+        h("button", { class: "btn primary", type: "button", text: "نزّل إكسل", onclick: () => exportBackup("xlsx") })))),
+    h("section", { class: "card" }, h("h2", { text: "مسابقة جديدة" }), h("div", { class: "form" },
+      h("p", { class: "hint", text: "بيحفظ المسابقة الحالية في الأرشيف بنتايجها، وبعدين يصفّر الدرجات ويفضل بنفس الأسماء والمهام والجايزة. الوقت النهائي بيتمسح فاكتب الجديد من الإعدادات." }),
+      h("label", { for: "cn", text: "اسم المسابقة اللي هتتأرشف" }), nm, h("div", {}, go),
+      confirmNew ? h("p", { class: "err", text: "الدرجات الحالية هتتصفّر. اضغط تاني للتأكيد، أو استنى ثواني وهيتلغى." }) : null)),
+    h("section", { class: "card" }, h("h2", { text: "الأرشيف" }),
+      archData === null ? h("div", { class: "empty", text: "بيحمّل…" }) : archData.length ? null : h("div", { class: "empty", text: "لسه مفيش مسابقات في الأرشيف." }), ...arch),
   ];
 }
 function presentTab() {
@@ -552,8 +742,8 @@ function adminView() {
     main.append(whoBar(), tabsBar());
     const d = data;
     const parts = tab === "confirm" || role !== "admin" ? (d.settings ? confirmTab(d) : [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من تبويب المهام.")])
-      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "theme" ? themeTab(d) : tab === "players" ? playersTab(d) : presentTab();
-    parts.forEach((x) => main.appendChild(x));
+      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "theme" ? themeTab(d) : tab === "players" ? playersTab(d) : tab === "log" ? logTab(d) : tab === "backup" ? backupTab(d) : presentTab();
+    parts.forEach((x) => x && main.appendChild(x));
   }
   wrap.appendChild(main);
   return wrap;
@@ -561,7 +751,7 @@ function adminView() {
 
 /* ---------- وضع العرض ---------- */
 function presentView() {
-  const d = data, list = ranked(), s = d.settings, th = effectiveTheme();
+  const d = data, list = activeRanked(), s = d.settings, th = effectiveTheme();
   const tasksSlide = presentIdx === 0;
   const MAXR = 12;
   const items = tasksSlide ? d.tasks.map((t, i) => ({ n: fmt(i + 1), t: t.title, v: fmt(t.points) })) : list.slice(0, 10).map((p, i) => ({ n: fmt(i + 1), t: p.name, v: `${fmt(p.score)} / ${fmt(d.total)}` }));
@@ -625,7 +815,7 @@ function fitFont(texts, w, h, max, min) {
 async function makePptx() {
   if (!window.PptxGenJS) { toast("مكتبة التصدير ما اتحمّلتش. اتأكد من النت وحدّث الصفحة.", true); return; }
   if (!data || !data.settings) { toast("المسابقة لسه ما اتجهّزتش", true); return; }
-  const d = data, s = d.settings, list = ranked(), th = effectiveTheme();
+  const d = data, s = d.settings, list = activeRanked(), th = effectiveTheme();
   const pptx = new window.PptxGenJS();
   pptx.layout = "LAYOUT_4x3"; // 10 × 7.5 بوصة، مناسب للبروجكتور
   pptx.rtlMode = true;
@@ -677,11 +867,44 @@ async function makePptx() {
     s2.addShape(pptx.ShapeType.rect, { x: bx + bw * Math.min(1, s.minPoints / total), y: by - 0.05, w: 0.03, h: 0.26, fill: { color: "FFFFFF" } });
     s2.addText(String(p.score), { x: x + 0.08, y, w: w2 * 0.17, h: rh, fontFace: F, fontSize: Math.min(22, fs2 + 4), bold: true, color: C.gold, align: "left", valign: "middle", margin: 0 });
   });
-  if (!shown.length) s2.addText("لسه مفيش متسابقين", { x: 1, y: 3, w: 8, h: 1, fontFace: F, fontSize: 26, color: C.cream, align: "center", rtlMode: true });
-  s2.addText(`الخط الأبيض = الحد الأدنى (${s.minPoints} من ${d.total})` + (list.length > shown.length ? `  |  و${list.length - shown.length} متسابقين تانيين` : ""), { x: 0.4, y: 7.08, w: 9.2, h: 0.25, fontFace: F, fontSize: 10, color: C.cream, align: "center", rtlMode: true, margin: 0 });
+  if (!shown.length) s2.addText("مستنيين أول واحد ياخد درجات", { x: 1, y: 3, w: 8, h: 1, fontFace: F, fontSize: 26, color: C.cream, align: "center", rtlMode: true });
+  s2.addText(`الخط الأبيض = الحد الأدنى (${s.minPoints} من ${d.total})` + (list.length > shown.length ? `  |  و${list.length - shown.length} متسابقين تانيين` : "") + (d.players.length > list.length ? `  |  ${d.players.length - list.length} لسه ما أخدوش درجات` : ""), { x: 0.4, y: 7.08, w: 9.2, h: 0.25, fontFace: F, fontSize: 10, color: C.cream, align: "center", rtlMode: true, margin: 0 });
   const stamp = new Date().toISOString().slice(0, 10);
   await pptx.writeFile({ fileName: `leaderboard-${stamp}.pptx` });
   toast("نزل الملف");
+}
+
+
+/* ---------- احتفال لما حد يتأهل ---------- */
+function celebrate(names) {
+  const shown = names.slice(0, 3).join(" و") + (names.length > 3 ? ` و${fmt(names.length - 3)} كمان` : "");
+  const msg = h("div", { class: "cele", role: "status" }, h("b", { text: "🎉 مبروك!" }), ` ${shown} وصل للحد الأدنى للجايزة`);
+  document.body.appendChild(msg);
+  setTimeout(() => msg.remove(), 8000);
+  if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cv = h("canvas", { class: "confetti", "aria-hidden": "true" });
+  document.body.appendChild(cv);
+  const W = (cv.width = innerWidth), H = (cv.height = innerHeight), cx = cv.getContext("2d");
+  const cs = getComputedStyle(document.documentElement);
+  const cols = ["--gold", "--red", "--gold-deep", "--gold-tint"].map((k) => cs.getPropertyValue(k).trim() || "#f0c048").concat(["#ffffff"]);
+  const ps = Array.from({ length: 150 }, () => ({ x: Math.random() * W, y: -20 - Math.random() * H * 0.5, w: 6 + Math.random() * 7, h: 9 + Math.random() * 8, vy: 2 + Math.random() * 4, vx: -1.5 + Math.random() * 3, r: Math.random() * 6, vr: -0.2 + Math.random() * 0.4, c: cols[(Math.random() * cols.length) | 0] }));
+  const t0 = performance.now();
+  (function frame(t) {
+    cx.clearRect(0, 0, W, H);
+    ps.forEach((p) => { p.x += p.vx; p.y += p.vy; p.r += p.vr; cx.save(); cx.translate(p.x, p.y); cx.rotate(p.r); cx.fillStyle = p.c; cx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); cx.restore(); });
+    if (t - t0 < 4500) requestAnimationFrame(frame); else cv.remove();
+  })(t0);
+}
+// بنقارن اللي وصلوا للحد الأدنى قبل التحديث وبعده (من غير ما نحتفل لما المسئول يغيّر الحد نفسه)
+function checkQualified(d) {
+  if (!d.settings) return;
+  const min = d.settings.minPoints;
+  const now = new Set(min > 0 ? d.players.filter((p) => p.score >= min).map((p) => p.id) : []);
+  if (seenQ && seenMin === min) {
+    const fresh = d.players.filter((p) => now.has(p.id) && !seenQ.has(p.id));
+    if (fresh.length) celebrate(fresh.map((p) => p.name));
+  }
+  seenQ = now; seenMin = min;
 }
 
 /* ---------- الرسم ---------- */
@@ -711,7 +934,7 @@ if (!CONVEX_URL) {
   setupView();
 } else {
   client = new ConvexClient(CONVEX_URL);
-  client.onUpdate(api.board.get, {}, (d) => { data = d; loadErr = false; try { localStorage.setItem("lb_theme", JSON.stringify(d.theme || null)); } catch (e) { /* مش مشكلة */ } scheduleRender(); }, () => { loadErr = true; scheduleRender(); });
+  client.onUpdate(api.board.get, {}, (d) => { data = d; loadErr = false; checkQualified(d); try { localStorage.setItem("lb_theme", JSON.stringify(d.theme || null)); } catch (e) { /* مش مشكلة */ } scheduleRender(); }, () => { loadErr = true; scheduleRender(); });
   watchRole();
   window.addEventListener("hashchange", render);
   setInterval(tick, 30000);

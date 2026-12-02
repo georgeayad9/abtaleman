@@ -1,5 +1,5 @@
 import { query, mutation } from "./_generated/server";
-import { v } from "convex/values";
+import { v, ConvexError } from "convex/values";
 import { roleFor, requireStaff } from "./lib";
 
 // اللي بيشوفه الكل: المهام والترتيب والأخبار. مفيهوش أي كود.
@@ -34,11 +34,13 @@ export const get = query({
     const name = new Map<string, string>();
     for (const p of players) name.set(p._id, p.name);
 
+    const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
     const out = players.map((p) => {
       const done = byPlayer.get(p._id) ?? [];
       const score = done.reduce((a, d) => a + (points.get(d.t) ?? 0), 0);
+      const week = done.reduce((a, d) => a + (d.at >= weekAgo ? (points.get(d.t) ?? 0) : 0), 0);
       const lastAt = done.reduce((m, d) => Math.max(m, d.at), 0);
-      return { id: p._id, name: p.name, score, done, lastAt };
+      return { id: p._id, name: p.name, score, week, done, lastAt };
     });
 
     const feed = comps
@@ -107,24 +109,35 @@ export const confirm = mutation({
     playerId: v.id("players"),
     taskId: v.id("tasks"),
     done: v.boolean(),
+    via: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     await requireStaff(ctx, a.code);
+    const player = await ctx.db.get(a.playerId);
+    const task = await ctx.db.get(a.taskId);
+    if (!player || !task) throw new ConvexError("المتسابق أو المهمة مش موجودين");
+    const by = a.by.trim().slice(0, 40) || "خادم";
+    const via = a.via === "undo" ? "undo" : undefined;
     const existing = await ctx.db
       .query("completions")
       .withIndex("by_player", (q) => q.eq("playerId", a.playerId))
       .filter((q) => q.eq(q.field("taskId"), a.taskId))
       .first();
+    const now = Date.now();
     if (a.done && !existing) {
-      await ctx.db.insert("completions", {
-        playerId: a.playerId,
-        taskId: a.taskId,
-        by: a.by.trim().slice(0, 40) || "خادم",
-        at: Date.now(),
+      await ctx.db.insert("completions", { playerId: a.playerId, taskId: a.taskId, by, at: now });
+      await ctx.db.insert("logs", {
+        at: now, by, playerId: a.playerId, taskId: a.taskId,
+        playerName: player.name, taskTitle: task.title, points: task.points, action: "add", via,
       });
     }
     if (!a.done && existing) {
       await ctx.db.delete(existing._id);
+      await ctx.db.insert("logs", {
+        at: now, by, playerId: a.playerId, taskId: a.taskId,
+        playerName: player.name, taskTitle: task.title, points: task.points, action: "remove", via,
+        origAt: existing.at,
+      });
     }
   },
 });
