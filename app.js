@@ -946,7 +946,7 @@ function render() {
 }
 function scheduleRender() {
   const a = document.activeElement;
-  if (a && root.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) { pending = true; return; }
+  if (a && root.contains(a) && ((a.tagName === "INPUT" && a.type !== "checkbox") || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) { pending = true; return; }
   render();
 }
 root.addEventListener("focusout", () => { if (pending) { pending = false; setTimeout(render, 0); } });
