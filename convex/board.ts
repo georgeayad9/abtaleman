@@ -95,6 +95,7 @@ export const get = query({
             minPoints: s.minPoints,
             deadline: s.deadline ?? null,
             lock: s.lock ? { at: s.lock.at, name: s.lock.name, score: s.lock.score } : null,
+            results: s.lastResult ?? null,
           }
         : null,
       league,

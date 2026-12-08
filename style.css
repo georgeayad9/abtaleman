@@ -193,3 +193,4 @@ ol.tasks .tt small{display:block;color:var(--muted);font-size:.8rem}
 .mini i{display:block;width:8px;background:var(--red);border-radius:2px 2px 0 0}
 .bar i{display:block;height:100%;background:var(--gold);border-radius:6px}
 .form ul{margin:6px 0 0;padding-inline-start:20px}
+.results{border:2px solid var(--gold)}

@@ -401,11 +401,22 @@ export const startNewContest = mutation({
       await ctx.db.insert("undoSnapshots", {
         archiveId,
         comps: comps.map((c) => ({ playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at })),
-        prevLogsFrom: s.logsFrom, prevDeadline: s.deadline, prevLock: s.lock,
+        prevLogsFrom: s.logsFrom, prevDeadline: s.deadline, prevLock: s.lock, prevLastResult: s.lastResult,
       });
     }
     for (const c of comps) await ctx.db.delete(c._id);
-    await ctx.db.patch(s._id, { logsFrom: now, deadline: undefined, lock: undefined });
+    // المتأهلين للجمهور: اللي وصلوا للحد الأدنى، والفايز الأول (لو المسابقة اتقفلت) يتصدّرهم
+    const q = s.minPoints > 0 ? ranking.filter((r) => r.score >= s.minPoints) : [];
+    if (s.lock) q.sort((x, y) => (y.id === s.lock!.playerId ? 1 : 0) - (x.id === s.lock!.playerId ? 1 : 0));
+    await ctx.db.patch(s._id, {
+      logsFrom: now, deadline: undefined, lock: undefined,
+      lastResult: {
+        name: a.name.trim().slice(0, 80) || `المسابقة ${doneBefore + 1}`,
+        endedAt: now, prize: s.prize, minPoints: s.minPoints,
+        qualified: q.slice(0, 50).map((r) => ({ name: r.name, score: r.score })),
+        playersWithScore: ranking.length,
+      },
+    });
   },
 });
 
@@ -425,7 +436,7 @@ export const undoLastContest = mutation({
       const [pl, tk] = await Promise.all([ctx.db.get(c.playerId), ctx.db.get(c.taskId)]);
       if (pl && tk) await ctx.db.insert("completions", { playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at });
     }
-    await ctx.db.patch(s._id, { logsFrom: snap.prevLogsFrom, deadline: snap.prevDeadline, lock: snap.prevLock });
+    await ctx.db.patch(s._id, { logsFrom: snap.prevLogsFrom, deadline: snap.prevDeadline, lock: snap.prevLock, lastResult: snap.prevLastResult });
     if (arch) await ctx.db.delete(arch._id);
     await ctx.db.delete(snap._id);
   },
@@ -519,5 +530,52 @@ export const resetAdminCode = internalMutation({
   handler: async (ctx) => {
     const s = await ctx.db.query("settings").first();
     if (s) await ctx.db.patch(s._id, { adminSalt: undefined, adminHash: undefined });
+  },
+});
+
+// للطوارئ: استرجاع آخر مسابقة اتأرشفت قبل ما يبقى فيه زرار تراجع. بتتشغّل من التيرمنال بس.
+// بتعيد بناء الدرجات من سجل النشاط (logs). جرّبها الأول بـ dryRun=true وقارن الأرقام، وبعدين شغّلها بـ false.
+// الأمر: npx convex run admin:recoverLastContest '{"dryRun":true}' --prod
+export const recoverLastContest = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, a) => {
+    const s = await ctx.db.query("settings").first();
+    if (!s) throw new ConvexError("مفيش إعدادات");
+    if (await ctx.db.query("completions").first()) throw new ConvexError("فيه درجات حالية، مينفعش");
+    const arch = await ctx.db.query("archives").order("desc").take(2);
+    if (!arch.length) throw new ConvexError("مفيش أرشيف");
+    const last = arch[0];
+    const prevEnd = arch.length > 1 ? arch[1].endedAt : 0;
+    const logs = (await ctx.db.query("logs").withIndex("by_at", (q) => q.gte("at", prevEnd)).collect())
+      .filter((l) => l.at <= last.endedAt && l.playerId && l.taskId)
+      .sort((x, y) => x.at - y.at);
+    const state = new Map<string, { playerId: Id<"players">; taskId: Id<"tasks">; by: string; at: number }>();
+    for (const l of logs) {
+      const key = `${l.playerId}|${l.taskId}`;
+      if (l.action === "add") state.set(key, { playerId: l.playerId!, taskId: l.taskId!, by: l.by, at: l.at });
+      else state.delete(key);
+    }
+    const tasks = new Map((await ctx.db.query("tasks").collect()).map((t) => [t._id as string, t.points]));
+    const players = new Map((await ctx.db.query("players").collect()).map((p) => [p._id as string, p.name]));
+    const score = new Map<string, number>();
+    let rows = 0;
+    for (const c of state.values()) {
+      if (!tasks.has(c.taskId) || !players.has(c.playerId)) continue;
+      rows++;
+      score.set(c.playerId, (score.get(c.playerId) ?? 0) + (tasks.get(c.taskId) as number));
+    }
+    const rebuilt = [...score.entries()].map(([id, sc]) => ({ name: players.get(id) as string, score: sc }));
+    const wasMap = new Map(last.ranking.map((r) => [r.name, r.score]));
+    const mismatches = rebuilt.filter((r) => wasMap.get(r.name) !== r.score).map((r) => `${r.name}: رجع ${r.score} والأرشيف ${wasMap.get(r.name) ?? "مش موجود"}`);
+    for (const r of last.ranking) if (!rebuilt.find((x) => x.name === r.name)) mismatches.push(`${r.name}: الأرشيف ${r.score} ومش لاقيه في السجل`);
+    const report = { archive: last.name, completions: rows, players: rebuilt.length, archivePlayers: last.ranking.length, mismatches: mismatches.slice(0, 20), dryRun: a.dryRun };
+    if (a.dryRun) return report;
+    for (const c of state.values()) {
+      if (tasks.has(c.taskId) && players.has(c.playerId)) await ctx.db.insert("completions", c);
+    }
+    await ctx.db.patch(s._id, { logsFrom: arch.length > 1 ? arch[1].endedAt : undefined, lock: undefined, lastResult: undefined });
+    await ctx.db.delete(last._id);
+    for (const old of await ctx.db.query("undoSnapshots").collect()) await ctx.db.delete(old._id);
+    return report;
   },
 });

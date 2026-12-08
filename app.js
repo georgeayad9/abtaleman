@@ -226,7 +226,7 @@ function strip(d) {
   const s = d.settings;
   return h("section", { class: "strip" },
     h("div", { class: "tile prize" }, h("small", { text: "الجايزة" }), h("b", { text: s.prize })),
-    h("div", { class: "tile" }, h("small", { text: "الوقت المتبقي" }), h("b", { class: "cd", "data-dl": s.deadline || "", text: cdText(s.deadline) })),
+    h("div", { class: "tile" }, h("small", { text: "الوقت المتبقي" }), h("b", { class: "cd", "data-dl": s.deadline || "", text: !s.deadline && resultsShown(d) ? "المسابقة الجديدة قريب" : cdText(s.deadline) })),
     h("div", { class: "tile" }, h("small", { text: "الحد الأدنى للفوز" }), h("b", { text: `${fmt(s.minPoints)} من ${fmt(d.total)}` })));
 }
 function winnerBanner(d, list) {
@@ -348,6 +348,19 @@ function feedCard(d) {
   d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
   return c;
 }
+function resultsShown(d) { return !!(d.settings && d.settings.results) && d.players.every((p) => p.score <= 0); }
+function resultsCard(d) {
+  const r = d.settings.results, q = r.qualified;
+  return h("section", { class: "card results" },
+    h("h2", { text: `انتهت ${r.name} 🎉` }),
+    h("div", { class: "form" },
+      ...(q.length ? [
+        h("p", { class: "hint", text: `الأبطال اللي وصلوا للحد الأدنى (${fmt(r.minPoints)} درجة) وتأهلوا للهدية:` }),
+        ...q.map((x, i) => h("div", { class: "lgrow" }, h("span", { class: "rank", text: i === 0 ? "🏆" : "✓" }), h("b", { class: "grow", text: x.name }), h("span", { class: "pts", text: `${fmt(x.score)} درجة` }))),
+        h("div", { class: "winner", text: `🎁 الهدية: ${r.prize}` }),
+      ] : [h("p", { class: "hint", text: `محدش وصل للحد الأدنى (${fmt(r.minPoints)} درجة) المرة دي.` })]),
+      h("p", { class: "hint", text: "العدّاد اتصفّر ودرجاتكم محفوظة للدوري الكبير. " + (q.length ? "استنوا توزيع الهدية في الاجتماع الجاي. " : "") + "وانتظروا المسابقة الجديدة قريب!" })));
+}
 const PRIZE_NOTE = "استنوا توزيع الهدية في الاجتماع الجاي.";
 function lockBanner(d) {
   const k = d.settings.lock;
@@ -394,7 +407,7 @@ function leagueView(d) {
 }
 function mainBoard(d) {
   const list = activeRanked();
-  return [strip(d), lockBanner(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
+  return [resultsShown(d) ? resultsCard(d) : null, strip(d), lockBanner(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
     h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, risersCard(d), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
 }
 function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
@@ -694,6 +707,8 @@ async function exportBackup(kind) {
 function endContestCard(d) {
   const L = d.league, lk = d.settings && d.settings.lock;
   const no = L ? L.contests.length + 1 : null;
+  const minP = d.settings ? d.settings.minPoints : 0;
+  const qualNow = minP > 0 ? [...d.players].filter((p) => p.score >= minP).sort((a, b) => b.score - a.score) : [];
   const go = h("button", { class: "btn" + (confirmNew ? " danger" : " primary"), type: "button", text: confirmNew ? "أيوه، رحّل الدرجات وابدأ المسابقة التالية" : "إنهاء المسابقة وترحيل الدرجات", onclick: async () => {
     if (!confirmNew) { confirmNew = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirmNew = false; render(); }, 12000); render(); return; }
     confirmNew = false; clearTimeout(confirmTimer);
@@ -717,7 +732,8 @@ function endContestCard(d) {
     })(),
     confirmNew ? h("div", { class: "warn", role: "alert" },
       h("b", { text: "تأكيد الترحيل" }),
-      h("ul", {}, h("li", { text: "المسابقة بنتايجها بتتحفظ في الأرشيف." }),
+      h("ul", {}, h("li", { text: "الجمهور هيشوف شاشة النتيجة: " + (qualNow.length ? `المتأهلين (${qualNow.map((x) => x.name).join("، ")}) والهدية تحتهم، ومكتوب «استنوا توزيع الهدية في الاجتماع الجاي» و«انتظروا المسابقة الجديدة».` : "محدش وصل للحد الأدنى، ومكتوب «انتظروا المسابقة الجديدة».") }),
+        h("li", { text: "المسابقة بنتايجها بتتحفظ في الأرشيف." }),
         h("li", { text: L ? "درجات كل متسابق بتتضاف لرصيده في الدوري الكبير، حتى اللي ما كسبش." : "لسه مفيش دوري كبير شغّال، فالدرجات هتتحفظ في الأرشيف بس." }),
         h("li", { text: "درجات المسابقة الحالية بتتصفّر، والمهام والأسماء والجايزة زي ما هي، والوقت النهائي بيتمسح." }),
         h("li", { text: "اضغط الزرار تاني للتأكيد، أو استنى وهيتلغى." }))) : null));

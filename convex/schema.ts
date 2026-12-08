@@ -2,6 +2,16 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { themeValidator } from "./themeShape";
 
+// نتيجة آخر مسابقة اتأرشفت: بتظهر للجمهور لحد ما تبدأ المسابقة الجديدة
+const lastResultValidator = v.object({
+  name: v.string(),
+  endedAt: v.number(),
+  prize: v.string(),
+  minPoints: v.number(),
+  qualified: v.array(v.object({ name: v.string(), score: v.number() })),
+  playersWithScore: v.number(),
+});
+
 export default defineSchema({
   // صف واحد بس: إعدادات المسابقة. كود الخدام هنا ومش بيتبعت للصفحة العامة أبداً.
   settings: defineTable({
@@ -18,6 +28,7 @@ export default defineSchema({
     league: v.optional(v.object({ name: v.string(), prize: v.string(), planned: v.number(), startedAt: v.number() })),
     // المسابقة اتقفلت أوتوماتيك لما أول واحد وصل للحد الأدنى
     lock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
+    lastResult: v.optional(lastResultValidator),
   }),
   tasks: defineTable({
     title: v.string(),
@@ -66,6 +77,7 @@ export default defineSchema({
     comps: v.array(v.object({ playerId: v.id("players"), taskId: v.id("tasks"), by: v.string(), at: v.number() })),
     prevLogsFrom: v.optional(v.number()),
     prevDeadline: v.optional(v.number()),
+    prevLastResult: v.optional(lastResultValidator),
     prevLock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
   }),
   // الدوريات الكبيرة اللي خلصت
