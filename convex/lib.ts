@@ -52,7 +52,7 @@ export async function leagueStandings(ctx: QueryCtx | MutationCtx, startedAt: nu
   const arch = (await ctx.db.query("archives").collect())
     .filter((a) => a.endedAt >= startedAt)
     .sort((x, y) => x.endedAt - y.endedAt);
-  const contests = arch.map((a, i) => ({ no: i + 1, name: a.name, endedAt: a.endedAt, winner: a.winner ?? null, prize: a.prize }));
+  const contests = arch.map((a, i) => ({ no: i + 1, name: a.name, endedAt: a.endedAt, winner: a.winner ?? null, prize: a.prize, total: a.total, top: a.ranking.slice(0, 10).map((r) => ({ name: r.name, score: r.score })) }));
   const map = new Map<string, { name: string; total: number; played: number; per: number[] }>();
   arch.forEach((a, i) => {
     for (const r of a.ranking) {

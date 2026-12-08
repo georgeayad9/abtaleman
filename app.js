@@ -348,10 +348,11 @@ function feedCard(d) {
   d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
   return c;
 }
+const PRIZE_NOTE = "استنوا توزيع الهدية في الاجتماع الجاي.";
 function lockBanner(d) {
   const k = d.settings.lock;
   if (!k) return null;
-  return h("div", { class: "winner" }, `وقفت المسابقة 🎉 ${k.name} وصل لـ ${fmt(k.score)} درجة وكسب الجايزة. درجات الكل محفوظة للدوري الكبير، ومسابقة جديدة هتبدأ قريب.`);
+  return h("div", { class: "winner" }, `وقفت المسابقة 🎉 ${k.name} وصل لـ ${fmt(k.score)} درجة وكسب الجايزة. درجات الكل محفوظة للدوري الكبير. ${PRIZE_NOTE}`);
 }
 const stampDay = (at) => new Date(at).toLocaleDateString("ar-EG", { day: "numeric", month: "long" });
 function leagueView(d) {
@@ -364,7 +365,16 @@ function leagueView(d) {
       h("div", { class: "tile" }, h("small", { text: "درجاتك محفوظة" }), h("b", { text: "حتى لو ما كسبتش" }))));
     out.push(h("section", { class: "card" }, h("h2", { text: "رحلة الدوري" }),
       h("div", { class: "form" }, h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })),
-        ...L.contests.map((c) => h("div", { class: "lgrow" }, h("b", { text: `${fmt(c.no)}. ${c.name}` }), h("span", { text: `${stampDay(c.endedAt)} · الفايز: ${c.winner || "محدش وصل للحد الأدنى"}` }))),
+        ...L.contests.map((c) => {
+          const key = "lc:" + c.no, isOpen = open.has(key);
+          return h("div", { class: "row" },
+            h("button", { class: "pbtn", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(key) : open.add(key); render(); } },
+              h("span", {}, h("b", { text: `${fmt(c.no)}. ${c.name}` }), h("small", { text: `${stampDay(c.endedAt)} · الفايز: ${c.winner || "محدش وصل للحد الأدنى"}` })), h("span", { class: "chev", text: isOpen ? "▲" : "▼" })),
+            isOpen ? h("div", { class: "detail" },
+              ...(c.top || []).map((x, i) => h("div", { class: "t" }, h("span", { class: "mk on", text: fmt(i + 1) }), h("span", { text: x.name }), h("span", { class: "pts", text: `${fmt(x.score)} من ${fmt(c.total)}` }))),
+              h("p", { class: "hint", text: PRIZE_NOTE })) : null);
+        }),
+        done ? h("p", { class: "hint", text: "اضغط على أي مسابقة تشوف نتيجتها. " + PRIZE_NOTE }) : null,
         done ? null : h("p", { class: "hint", text: "لسه مفيش مسابقة خلصت. أول ما تخلص درجات كل واحد بتتحفظ هنا." }))));
     const max = Math.max(1, d.total);
     out.push(h("section", { class: "card" }, h("h2", { text: "ترتيب الدوري الكبير" }),
