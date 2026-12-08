@@ -384,7 +384,7 @@ export const startNewContest = mutation({
     // لو المسابقة اتقفلت أوتوماتيك فالفايز هو أول واحد وصل، مش بالضرورة صاحب أعلى درجة
     const winner = s.lock ? s.lock.name : ranking.length && ranking[0].score >= s.minPoints ? ranking[0].name : undefined;
     const doneBefore = s.league ? (await leagueStandings(ctx, s.league.startedAt)).contests.length : 0;
-    await ctx.db.insert("archives", {
+    const archiveId = await ctx.db.insert("archives", {
       name: a.name.trim().slice(0, 80) || `المسابقة ${doneBefore + 1}`,
       endedAt: now,
       prize: s.prize,
@@ -395,8 +395,39 @@ export const startNewContest = mutation({
       tasks: [...tasks].sort((x, y) => x.order - y.order).map((t) => ({ title: t.title, points: t.points })),
       ranking: ranking.slice(0, 400).map((r) => ({ name: r.name, score: r.score, tasksDone: r.n, playerId: r.id })),
     });
+    // لقطة للتراجع: بنحتفظ بآخر واحدة بس
+    for (const old of await ctx.db.query("undoSnapshots").collect()) await ctx.db.delete(old._id);
+    if (comps.length <= 7000) {
+      await ctx.db.insert("undoSnapshots", {
+        archiveId,
+        comps: comps.map((c) => ({ playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at })),
+        prevLogsFrom: s.logsFrom, prevDeadline: s.deadline, prevLock: s.lock,
+      });
+    }
     for (const c of comps) await ctx.db.delete(c._id);
     await ctx.db.patch(s._id, { logsFrom: now, deadline: undefined, lock: undefined });
+  },
+});
+
+// التراجع عن آخر إنهاء مسابقة: بيرجّع الدرجات والقفل والموعد ويمسح الأرشيف ده
+export const undoLastContest = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    const snap = await ctx.db.query("undoSnapshots").first();
+    if (!snap) throw new ConvexError("مفيش إنهاء يتراجع عنه");
+    if (await ctx.db.query("completions").first()) {
+      throw new ConvexError("المسابقة الجديدة بدأت وفيها درجات، فمينفعش التراجع دلوقتي");
+    }
+    const arch = await ctx.db.get(snap.archiveId);
+    for (const c of snap.comps) {
+      const [pl, tk] = await Promise.all([ctx.db.get(c.playerId), ctx.db.get(c.taskId)]);
+      if (pl && tk) await ctx.db.insert("completions", { playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at });
+    }
+    await ctx.db.patch(s._id, { logsFrom: snap.prevLogsFrom, deadline: snap.prevDeadline, lock: snap.prevLock });
+    if (arch) await ctx.db.delete(arch._id);
+    await ctx.db.delete(snap._id);
   },
 });
 
@@ -453,7 +484,9 @@ export const archivesList = query({
   handler: async (ctx, a) => {
     await requireAdmin(ctx, a.code);
     const rows = await ctx.db.query("archives").order("desc").take(30);
+    const snap = await ctx.db.query("undoSnapshots").first();
     return rows.map((r) => ({
+      undo: !!snap && snap.archiveId === r._id,
       id: r._id, name: r.name, endedAt: r.endedAt, prize: r.prize, minPoints: r.minPoints,
       total: r.total, playersCount: r.playersCount, winner: r.winner ?? null,
       rankedCount: r.ranking.length, top: r.ranking.slice(0, 10),

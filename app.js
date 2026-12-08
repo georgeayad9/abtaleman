@@ -82,7 +82,7 @@ const draft = { lname: null, lprize: null, lplan: null, tasks: null, prize: null
 let unsubRole = null, unsubCode = null, unsubLog = null, unsubArch = null, pending = false;
 let logData = null, archData = null, logQ = "", logOnlyRemoved = false, meQ = "";
 let lastUndo = null, undoTimer = null, confirmNew = false, confirmTimer = null, backupBusy = false;
-let confirmEnd = false, endTimer = null, pubTab = "now", seenQ = null, seenMin = null, codeSwitch = false;
+let confirmUndo = false, undoTimer2 = null, confirmEnd = false, endTimer = null, pubTab = "now", seenQ = null, seenMin = null, codeSwitch = false;
 
 const saveSession = () => {
   try {
@@ -703,6 +703,18 @@ function endContestCard(d) {
   return h("section", { class: "card" }, h("h2", { text: no ? `المسابقة الحالية (رقم ${fmt(no)} من ${fmt(L.planned)})` : "المسابقة الحالية" }), h("div", { class: "form" },
     h("p", { class: "hint", text: lk ? `وقفت أوتوماتيك: ${lk.name} وصل لـ ${fmt(lk.score)} درجة، ومفيش خادم يقدر يضيف درجات.` : "شغّالة. هتقفل لوحدها مع أول واحد يوصل للحد الأدنى للفوز." }),
     h("div", { class: "two" }, go, lk ? h("button", { class: "btn", type: "button", text: "فتح المسابقة تاني (لو القفل بالغلط)", onclick: () => call(api.admin.unlockContest, { code: session.code }, "اتفتحت المسابقة") }) : null),
+    (() => {
+      const last = archData && archData[0], fresh = d.players.every((x) => x.score <= 0);
+      if (!last || !last.undo || !fresh) return null;
+      return h("div", { class: "form" }, h("p", { class: "hint", text: `اتأرشفت «${last.name}» من شوية.` }),
+        h("button", { class: "btn" + (confirmUndo ? " danger" : ""), type: "button", text: confirmUndo ? "أيوه، رجّع المسابقة" : "تراجع عن إنهاء المسابقة (بالغلط)", onclick: async () => {
+          if (!confirmUndo) { confirmUndo = true; clearTimeout(undoTimer2); undoTimer2 = setTimeout(() => { confirmUndo = false; render(); }, 8000); render(); return; }
+          confirmUndo = false; clearTimeout(undoTimer2);
+          await call(api.admin.undoLastContest, { code: session.code }, "اتراجعنا: الدرجات رجعت زي ما كانت");
+          render();
+        } }),
+        confirmUndo ? h("p", { class: "err", text: "الدرجات والقفل والموعد هيرجعوا، والمسابقة دي هتتمسح من الأرشيف والدوري. اضغط تاني للتأكيد." }) : null);
+    })(),
     confirmNew ? h("div", { class: "warn", role: "alert" },
       h("b", { text: "تأكيد الترحيل" }),
       h("ul", {}, h("li", { text: "المسابقة بنتايجها بتتحفظ في الأرشيف." }),

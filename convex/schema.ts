@@ -60,6 +60,14 @@ export default defineSchema({
     tasks: v.array(v.object({ title: v.string(), points: v.number() })),
     ranking: v.array(v.object({ name: v.string(), score: v.number(), tasksDone: v.number(), playerId: v.optional(v.string()) })),
   }),
+  // لقطة من آخر إنهاء مسابقة عشان المسئول يقدر يتراجع (واحدة بس بتفضل)
+  undoSnapshots: defineTable({
+    archiveId: v.id("archives"),
+    comps: v.array(v.object({ playerId: v.id("players"), taskId: v.id("tasks"), by: v.string(), at: v.number() })),
+    prevLogsFrom: v.optional(v.number()),
+    prevDeadline: v.optional(v.number()),
+    prevLock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
+  }),
   // الدوريات الكبيرة اللي خلصت
   leagues: defineTable({
     name: v.string(),
