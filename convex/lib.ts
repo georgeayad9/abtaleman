@@ -46,3 +46,27 @@ export async function requireStaff(
   if (!r) throw new ConvexError("الكود مش صح");
   return r;
 }
+
+// ترتيب الدوري الكبير: مجموع درجات كل المسابقات اللي اتأرشفت من startedAt (كل واحد بيحتفظ بدرجاته حتى لو ما كسبش)
+export async function leagueStandings(ctx: QueryCtx | MutationCtx, startedAt: number) {
+  const arch = (await ctx.db.query("archives").collect())
+    .filter((a) => a.endedAt >= startedAt)
+    .sort((x, y) => x.endedAt - y.endedAt);
+  const contests = arch.map((a, i) => ({ no: i + 1, name: a.name, endedAt: a.endedAt, winner: a.winner ?? null, prize: a.prize }));
+  const map = new Map<string, { name: string; total: number; played: number; per: number[] }>();
+  arch.forEach((a, i) => {
+    for (const r of a.ranking) {
+      const key = r.playerId ?? "n:" + r.name;
+      let e = map.get(key);
+      if (!e) { e = { name: r.name, total: 0, played: 0, per: new Array(arch.length).fill(0) }; map.set(key, e); }
+      e.name = r.name;
+      e.total += r.score;
+      e.played += 1;
+      e.per[i] = r.score;
+    }
+  });
+  const ranking = [...map.entries()]
+    .map(([key, e]) => ({ key, ...e }))
+    .sort((x, y) => y.total - x.total || y.played - x.played || x.name.localeCompare(y.name, "ar"));
+  return { contests, ranking };
+}

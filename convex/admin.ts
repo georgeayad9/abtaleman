@@ -2,7 +2,7 @@ import { query, mutation, internalMutation } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
-import { requireAdmin, sha256Hex } from "./lib";
+import { requireAdmin, sha256Hex, leagueStandings } from "./lib";
 import { DEFAULT_THEME } from "./themeShape";
 import type { Theme } from "./themeShape";
 
@@ -377,13 +377,15 @@ export const startNewContest = mutation({
       per.set(c.playerId, cur);
     }
     const ranking = players
-      .map((p) => ({ name: p.name, ...(per.get(p._id) ?? { score: 0, n: 0, last: 0 }) }))
+      .map((p) => ({ id: p._id as string, name: p.name, ...(per.get(p._id) ?? { score: 0, n: 0, last: 0 }) }))
       .filter((r) => r.score > 0)
       .sort((x, y) => y.score - x.score || x.last - y.last || x.name.localeCompare(y.name, "ar"));
     const now = Date.now();
-    const winner = ranking.length && ranking[0].score >= s.minPoints ? ranking[0].name : undefined;
+    // لو المسابقة اتقفلت أوتوماتيك فالفايز هو أول واحد وصل، مش بالضرورة صاحب أعلى درجة
+    const winner = s.lock ? s.lock.name : ranking.length && ranking[0].score >= s.minPoints ? ranking[0].name : undefined;
+    const doneBefore = s.league ? (await leagueStandings(ctx, s.league.startedAt)).contests.length : 0;
     await ctx.db.insert("archives", {
-      name: a.name.trim().slice(0, 80) || "مسابقة",
+      name: a.name.trim().slice(0, 80) || `المسابقة ${doneBefore + 1}`,
       endedAt: now,
       prize: s.prize,
       minPoints: s.minPoints,
@@ -391,10 +393,58 @@ export const startNewContest = mutation({
       playersCount: players.length,
       winner,
       tasks: [...tasks].sort((x, y) => x.order - y.order).map((t) => ({ title: t.title, points: t.points })),
-      ranking: ranking.slice(0, 400).map((r) => ({ name: r.name, score: r.score, tasksDone: r.n })),
+      ranking: ranking.slice(0, 400).map((r) => ({ name: r.name, score: r.score, tasksDone: r.n, playerId: r.id })),
     });
     for (const c of comps) await ctx.db.delete(c._id);
-    await ctx.db.patch(s._id, { logsFrom: now, deadline: undefined });
+    await ctx.db.patch(s._id, { logsFrom: now, deadline: undefined, lock: undefined });
+  },
+});
+
+// إعدادات الدوري الكبير (ويبدأه لو لسه مفيش)
+export const saveLeague = mutation({
+  args: { code: v.string(), name: v.string(), prize: v.string(), planned: v.number() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    const name = a.name.trim().slice(0, 80);
+    if (!name) throw new ConvexError("اكتب اسم الدوري");
+    await ctx.db.patch(s._id, {
+      league: {
+        name,
+        prize: a.prize.trim().slice(0, 80),
+        planned: Math.max(1, Math.min(100, Math.round(a.planned) || 10)),
+        startedAt: s.league ? s.league.startedAt : (s.logsFrom ?? 0),
+      },
+    });
+  },
+});
+
+// إنهاء الدوري الكبير وإعلان الفايز: بيتحفظ في الدوريات القديمة
+export const endLeague = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    if (!s.league) throw new ConvexError("مفيش دوري شغّال");
+    const st = await leagueStandings(ctx, s.league.startedAt);
+    if (!st.contests.length) throw new ConvexError("الدوري لسه مفيهوش مسابقات خلصت");
+    await ctx.db.insert("leagues", {
+      name: s.league.name, prize: s.league.prize, planned: s.league.planned,
+      startedAt: s.league.startedAt, endedAt: Date.now(), contests: st.contests.length,
+      winner: st.ranking.length ? st.ranking[0].name : undefined,
+      ranking: st.ranking.slice(0, 400).map((r) => ({ name: r.name, total: r.total, played: r.played })),
+    });
+    await ctx.db.patch(s._id, { league: undefined });
+  },
+});
+
+// لو القفل الأوتوماتيك حصل بالغلط (تأكيد غلط مثلاً)، المسئول يفتح المسابقة تاني
+export const unlockContest = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    await ctx.db.patch(s._id, { lock: undefined });
   },
 });
 

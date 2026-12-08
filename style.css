@@ -184,3 +184,12 @@ ol.tasks .tt small{display:block;color:var(--muted);font-size:.8rem}
 .head.arch .rank{border:0;font-size:1.4rem}
 @media (prefers-reduced-motion:no-preference){.fill{transition:width .5s ease}}
 @media (max-width:520px){.logo{width:76px;height:76px}.head{grid-template-columns:36px minmax(0,1fr) auto;gap:10px;padding:12px}.rank{width:34px;height:34px}}
+
+.lgrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}
+.lgrow>span:not(.rank):not(.mini):not(.pts){color:var(--muted);font-size:.9rem}
+.lgrow .rank{min-width:32px}
+.lgrow .grow{flex:1;min-width:120px}
+.mini{display:inline-flex;align-items:flex-end;gap:3px;height:32px}
+.mini i{display:block;width:8px;background:var(--red);border-radius:2px 2px 0 0}
+.bar i{display:block;height:100%;background:var(--gold);border-radius:6px}
+.form ul{margin:6px 0 0;padding-inline-start:20px}

@@ -14,6 +14,10 @@ export default defineSchema({
     // كود المسئول بعد ما يغيّره: بنخزّن بصمة (hash) بس، مش الكود نفسه
     adminSalt: v.optional(v.string()),
     adminHash: v.optional(v.string()),
+    // الدوري الكبير الحالي: بيجمع درجات المسابقات اللي اتأرشفت من startedAt
+    league: v.optional(v.object({ name: v.string(), prize: v.string(), planned: v.number(), startedAt: v.number() })),
+    // المسابقة اتقفلت أوتوماتيك لما أول واحد وصل للحد الأدنى
+    lock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
   }),
   tasks: defineTable({
     title: v.string(),
@@ -54,6 +58,17 @@ export default defineSchema({
     playersCount: v.number(),
     winner: v.optional(v.string()),
     tasks: v.array(v.object({ title: v.string(), points: v.number() })),
-    ranking: v.array(v.object({ name: v.string(), score: v.number(), tasksDone: v.number() })),
+    ranking: v.array(v.object({ name: v.string(), score: v.number(), tasksDone: v.number(), playerId: v.optional(v.string()) })),
+  }),
+  // الدوريات الكبيرة اللي خلصت
+  leagues: defineTable({
+    name: v.string(),
+    prize: v.string(),
+    planned: v.number(),
+    startedAt: v.number(),
+    endedAt: v.number(),
+    contests: v.number(),
+    winner: v.optional(v.string()),
+    ranking: v.array(v.object({ name: v.string(), total: v.number(), played: v.number() })),
   }),
 });

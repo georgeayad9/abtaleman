@@ -78,11 +78,11 @@ let tab = "confirm", sel = null, kq = "", loginError = "", presentIdx = -1;
 let themeDraft = null, cachedTheme = null;
 try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
 const open = new Set();
-const draft = { tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null, a1: "", a2: "" };
+const draft = { lname: null, lprize: null, lplan: null, tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null, a1: "", a2: "" };
 let unsubRole = null, unsubCode = null, unsubLog = null, unsubArch = null, pending = false;
 let logData = null, archData = null, logQ = "", logOnlyRemoved = false, meQ = "";
 let lastUndo = null, undoTimer = null, confirmNew = false, confirmTimer = null, backupBusy = false;
-let seenQ = null, seenMin = null, codeSwitch = false;
+let confirmEnd = false, endTimer = null, pubTab = "now", seenQ = null, seenMin = null, codeSwitch = false;
 
 const saveSession = () => {
   try {
@@ -283,6 +283,11 @@ function boardCard(d, list) {
   return card;
 }
 // المخدوم يدوّر على اسمه ويشوف خلّص كام مهمة (حتى لو لسه صفر)
+function leagueLine(d, p) {
+  if (!d.league) return "";
+  const r = d.league.ranking.find((x) => x.id === p.id);
+  return r ? ` · في الدوري الكبير: ${fmt(r.total)} درجة (محفوظة)` : "";
+}
 function selfCard(d) {
   const players = [...d.players].sort((a, b) => a.name.localeCompare(b.name, "ar"));
   const rank = new Map(activeRanked().map((p, i) => [p.id, i + 1]));
@@ -297,7 +302,7 @@ function selfCard(d) {
       const key = "me:" + p.id, isOpen = open.has(key) || hits.length === 1;
       const n = p.done.length;
       const line = `خلّص ${fmt(n)} من ${fmt(d.tasks.length)} مهمة · ${fmt(p.score)} درجة · ` +
-        (p.score <= 0 ? "لسه ما أخدش درجات" : `المركز ${fmt(rank.get(p.id))}`) + (p.score >= min ? " · وصل للحد الأدنى ✓" : ` · ناقصه ${fmt(min - p.score)} للحد الأدنى`);
+        (p.score <= 0 ? "لسه ما أخدش درجات" : `المركز ${fmt(rank.get(p.id))}`) + (p.score >= min ? " · وصل للحد الأدنى ✓" : ` · ناقصه ${fmt(min - p.score)} للحد الأدنى`) + leagueLine(d, p);
       const det = h("div", { hidden: !isOpen }, taskChecks(d, p));
       const chev = h("span", { class: "chev", text: isOpen ? "▲" : "▼" });
       out.appendChild(h("div", { class: "merow" },
@@ -343,9 +348,43 @@ function feedCard(d) {
   d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
   return c;
 }
+function lockBanner(d) {
+  const k = d.settings.lock;
+  if (!k) return null;
+  return h("div", { class: "winner" }, `وقفت المسابقة 🎉 ${k.name} وصل لـ ${fmt(k.score)} درجة وكسب الجايزة. درجات الكل محفوظة للدوري الكبير، ومسابقة جديدة هتبدأ قريب.`);
+}
+const stampDay = (at) => new Date(at).toLocaleDateString("ar-EG", { day: "numeric", month: "long" });
+function leagueView(d) {
+  const L = d.league, out = [];
+  if (L) {
+    const done = L.contests.length, pct = Math.min(100, Math.round(done / Math.max(1, L.planned) * 100));
+    out.push(h("section", { class: "strip" },
+      h("div", { class: "tile prize" }, h("small", { text: "الهدية الكبرى" }), h("b", { text: L.prize || "—" })),
+      h("div", { class: "tile" }, h("small", { text: L.name }), h("b", { text: `${fmt(done)} من ${fmt(L.planned)} مسابقات` })),
+      h("div", { class: "tile" }, h("small", { text: "درجاتك محفوظة" }), h("b", { text: "حتى لو ما كسبتش" }))));
+    out.push(h("section", { class: "card" }, h("h2", { text: "رحلة الدوري" }),
+      h("div", { class: "form" }, h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })),
+        ...L.contests.map((c) => h("div", { class: "lgrow" }, h("b", { text: `${fmt(c.no)}. ${c.name}` }), h("span", { text: `${stampDay(c.endedAt)} · الفايز: ${c.winner || "محدش وصل للحد الأدنى"}` }))),
+        done ? null : h("p", { class: "hint", text: "لسه مفيش مسابقة خلصت. أول ما تخلص درجات كل واحد بتتحفظ هنا." }))));
+    const max = Math.max(1, d.total);
+    out.push(h("section", { class: "card" }, h("h2", { text: "ترتيب الدوري الكبير" }),
+      h("div", { class: "form" }, h("p", { class: "hint", text: "الإجمالي = مجموع درجاتك في كل المسابقات. الأعمدة الصغيرة هي درجتك في كل مسابقة." }),
+        ...(L.ranking.length ? L.ranking.slice(0, 60).map((r, i) => h("div", { class: "lgrow" },
+          h("span", { class: "rank", text: fmt(i + 1) }), h("b", { class: "grow", text: r.name }),
+          h("span", { class: "mini", "aria-hidden": "true" }, ...r.per.map((v) => h("i", { style: `height:${Math.max(3, Math.round(v / max * 32))}px`, title: String(v) }))),
+          h("span", { class: "pts", text: `${fmt(r.total)} درجة` }))) : [h("div", { class: "empty", text: "لسه مفيش درجات في الدوري." })]),
+        L.ranking.length > 60 ? h("p", { class: "hint", text: `و${fmt(L.ranking.length - 60)} متسابق تانيين` }) : null)));
+  }
+  if (d.pastLeagues && d.pastLeagues.length) {
+    out.push(h("section", { class: "card" }, h("h2", { text: "دوريات قديمة" }), h("div", { class: "form" },
+      ...d.pastLeagues.map((l) => h("div", { class: "lgrow" }, h("b", { text: l.name }), h("span", { text: `${fmt(l.contests)} مسابقات · الفايز: ${l.winner || "—"} · ${l.prize}` }))))));
+  }
+  if (!out.length) out.push(stateCard("الدوري الكبير لسه ما بدأش."));
+  return out;
+}
 function mainBoard(d) {
   const list = activeRanked();
-  return [strip(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
+  return [strip(d), lockBanner(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
     h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, risersCard(d), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
 }
 function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
@@ -358,7 +397,13 @@ function publicView() {
   if (loadErr && !data) main.appendChild(stateCard("مش قادر يتصل بالسيرفر. اتأكد من النت وحدّث الصفحة."));
   else if (!data) main.appendChild(stateCard("بيحمّل…"));
   else if (!data.settings) main.appendChild(stateCard("المسابقة لسه ما اتجهّزتش."));
-  else mainBoard(data).forEach((x) => x && main.appendChild(x));
+  else {
+    if (data.league || (data.pastLeagues && data.pastLeagues.length)) {
+      main.appendChild(h("div", { class: "tabs", role: "tablist" }, ...[["now", "المسابقة الحالية"], ["league", "الدوري الكبير"]].map(([k, label]) =>
+        h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(pubTab === k), text: label, onclick: () => { pubTab = k; render(); } }))));
+    } else pubTab = "now";
+    (pubTab === "league" ? leagueView(data) : mainBoard(data)).forEach((x) => x && main.appendChild(x));
+  }
   wrap.appendChild(main);
   return wrap;
 }
@@ -386,7 +431,7 @@ function whoBar() {
 }
 function tabsBar() {
   const tabs = [["confirm", "تأكيد المهام"]];
-  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["theme", "المظهر"], ["players", "المتسابقين"], ["log", "سجل النشاط"], ["backup", "النسخ والأرشيف"], ["present", "العرض والتحميل"]);
+  if (role === "admin") tabs.push(["tasks", "المهام"], ["settings", "الإعدادات"], ["theme", "المظهر"], ["players", "المتسابقين"], ["league", "الدوري الكبير"], ["log", "سجل النشاط"], ["backup", "النسخ والأرشيف"], ["present", "العرض والتحميل"]);
   return h("div", { class: "tabs", role: "tablist" }, ...tabs.map(([k, label]) =>
     h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(tab === k), text: label, onclick: () => { tab = k; render(); } })));
 }
@@ -413,9 +458,10 @@ function confirmTab(d) {
       oninput: (e) => { kq = e.target.value; paint(); },
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); const hits = paint(); if (hits.length) pick(hits[0]); } } });
     paint();
-    return [undoBar(), h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
+    return [d.settings && d.settings.lock ? lockWarn(d) : null, undoBar(), h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
   }
   const done = new Map(p.done.map((x) => [x.t, x.by]));
+  const lk = d.settings && d.settings.lock;
   const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
     h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `${fmt(p.score)} درجة · ${fmt(done.size)} من ${fmt(d.tasks.length)} مهمة` })),
     h("button", { class: "btn primary", type: "button", text: "ولد تاني", onclick: () => { sel = null; kq = ""; render(); const i = document.getElementById("kq"); if (i) i.focus(); } })));
@@ -430,7 +476,10 @@ function confirmTab(d) {
         } }),
         h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
     }));
-  return [undoBar(), bar, card];
+  return [lk ? lockWarn(d) : null, undoBar(), bar, card];
+}
+function lockWarn(d) {
+  return h("div", { class: "warn", role: "alert", text: `المسابقة وقفت: ${d.settings.lock.name} وصل لـ ${fmt(d.settings.lock.score)} درجة. مفيش تأكيدات جديدة لحد ما المسئول يبدأ المسابقة التالية.` });
 }
 function setUndo(u) {
   lastUndo = u;
@@ -632,14 +681,55 @@ async function exportBackup(kind) {
   } catch (e) { toast(errMsg(e), true); }
   finally { backupBusy = false; }
 }
-function backupTab(d) {
-  const nm = h("input", { id: "cn", type: "text", value: draft.cname ?? `مسابقة ${todayAr()}`, oninput: (e) => { draft.cname = e.target.value; } });
-  const go = h("button", { class: "btn" + (confirmNew ? " danger" : " primary"), type: "button", text: confirmNew ? "أيوه، أرشف وابدأ من الصفر" : "ابدأ مسابقة جديدة", onclick: async () => {
-    if (!confirmNew) { confirmNew = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirmNew = false; render(); }, 8000); render(); return; }
+function endContestCard(d) {
+  const L = d.league, lk = d.settings && d.settings.lock;
+  const no = L ? L.contests.length + 1 : null;
+  const go = h("button", { class: "btn" + (confirmNew ? " danger" : " primary"), type: "button", text: confirmNew ? "أيوه، رحّل الدرجات وابدأ المسابقة التالية" : "إنهاء المسابقة وترحيل الدرجات", onclick: async () => {
+    if (!confirmNew) { confirmNew = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirmNew = false; render(); }, 12000); render(); return; }
     confirmNew = false; clearTimeout(confirmTimer);
-    if (await call(api.admin.startNewContest, { code: session.code, name: nm.value }, "اتأرشفت المسابقة واتصفّر العدّاد")) { draft.cname = null; open.clear(); }
+    if (await call(api.admin.startNewContest, { code: session.code, name: "" }, "اتأرشفت المسابقة واتصفّر العدّاد")) open.clear();
     render();
   } });
+  return h("section", { class: "card" }, h("h2", { text: no ? `المسابقة الحالية (رقم ${fmt(no)} من ${fmt(L.planned)})` : "المسابقة الحالية" }), h("div", { class: "form" },
+    h("p", { class: "hint", text: lk ? `وقفت أوتوماتيك: ${lk.name} وصل لـ ${fmt(lk.score)} درجة، ومفيش خادم يقدر يضيف درجات.` : "شغّالة. هتقفل لوحدها مع أول واحد يوصل للحد الأدنى للفوز." }),
+    h("div", { class: "two" }, go, lk ? h("button", { class: "btn", type: "button", text: "فتح المسابقة تاني (لو القفل بالغلط)", onclick: () => call(api.admin.unlockContest, { code: session.code }, "اتفتحت المسابقة") }) : null),
+    confirmNew ? h("div", { class: "warn", role: "alert" },
+      h("b", { text: "تأكيد الترحيل" }),
+      h("ul", {}, h("li", { text: "المسابقة بنتايجها بتتحفظ في الأرشيف." }),
+        h("li", { text: L ? "درجات كل متسابق بتتضاف لرصيده في الدوري الكبير، حتى اللي ما كسبش." : "لسه مفيش دوري كبير شغّال، فالدرجات هتتحفظ في الأرشيف بس." }),
+        h("li", { text: "درجات المسابقة الحالية بتتصفّر، والمهام والأسماء والجايزة زي ما هي، والوقت النهائي بيتمسح." }),
+        h("li", { text: "اضغط الزرار تاني للتأكيد، أو استنى وهيتلغى." }))) : null));
+}
+function leagueTab(d) {
+  const L = d.league;
+  const nm = h("input", { id: "ln", type: "text", value: draft.lname ?? (L ? L.name : "الدوري الكبير"), oninput: (e) => { draft.lname = e.target.value; } });
+  const pz = h("input", { id: "lp", type: "text", value: draft.lprize ?? (L ? L.prize : ""), placeholder: "اسم الهدية الكبرى", oninput: (e) => { draft.lprize = e.target.value; } });
+  const pl = h("input", { id: "lc", type: "number", min: "1", max: "100", value: String(draft.lplan ?? (L ? L.planned : 10)), oninput: (e) => { draft.lplan = e.target.value; } });
+  const end = h("button", { class: "btn danger", type: "button", text: confirmEnd ? "أيوه، أنهي الدوري وأعلن الفايز" : "إنهاء الدوري وإعلان الفايز", onclick: async () => {
+    if (!confirmEnd) { confirmEnd = true; clearTimeout(endTimer); endTimer = setTimeout(() => { confirmEnd = false; render(); }, 10000); render(); return; }
+    confirmEnd = false; clearTimeout(endTimer);
+    if (await call(api.admin.endLeague, { code: session.code }, "اتحفظ الدوري وخلص")) draft.lname = draft.lprize = draft.lplan = null;
+    render();
+  } });
+  const top = L ? L.ranking.slice(0, 5) : [];
+  return [
+    endContestCard(d),
+    h("section", { class: "card" }, h("h2", { text: "إعدادات الدوري الكبير" }), h("div", { class: "form" },
+      h("p", { class: "hint", text: L ? "الدوري بيجمع درجات المسابقات اللي بتتأرشف، وكل واحد بيحتفظ بدرجاته حتى لو ما كسبش." : "لسه ما بدأش دوري. اكتب الاسم والهدية وعدد المسابقات واضغط حفظ، وكل مسابقة بعد كده بتتجمع درجاتها." }),
+      h("label", { for: "ln", text: "اسم الدوري" }), nm,
+      h("div", { class: "two" }, h("div", {}, h("label", { for: "lp", text: "الهدية الكبرى" }), pz), h("div", {}, h("label", { for: "lc", text: "عدد المسابقات المخطط" }), pl)),
+      h("div", {}, h("button", { class: "btn primary", type: "button", text: L ? "حفظ" : "ابدأ الدوري الكبير", onclick: async () => {
+        if (await call(api.admin.saveLeague, { code: session.code, name: nm.value, prize: pz.value, planned: Number(pl.value) || 10 }, "اتحفظ الدوري")) draft.lname = draft.lprize = draft.lplan = null;
+      } })))),
+    L ? h("section", { class: "card" }, h("h2", { text: `المسابقات اللي خلصت (${fmt(L.contests.length)} من ${fmt(L.planned)})` }), h("div", { class: "form" },
+      ...L.contests.map((c) => h("div", { class: "lgrow" }, h("b", { text: `${fmt(c.no)}. ${c.name}` }), h("span", { text: `الفايز: ${c.winner || "محدش"}` }))),
+      L.contests.length ? null : h("p", { class: "hint", text: "لسه مفيش." }),
+      top.length ? h("p", { class: "hint", text: "المتصدرين: " + top.map((r) => `${r.name} (${fmt(r.total)})`).join("، ") }) : null,
+      h("div", {}, end),
+      confirmEnd ? h("p", { class: "err", text: "الدوري هيتحفظ في الدوريات القديمة، ولازم تبدأ دوري جديد بعده. اضغط تاني للتأكيد." }) : null)) : null,
+  ];
+}
+function backupTab(d) {
   const arch = (archData || []).map((r) => {
     const key = "ar:" + r.id, isOpen = open.has(key);
     return h("div", { class: "row" },
@@ -656,10 +746,7 @@ function backupTab(d) {
       h("div", { class: "two" },
         h("button", { class: "btn gold", type: "button", text: "نزّل نسخة كاملة (JSON)", onclick: () => exportBackup("json") }),
         h("button", { class: "btn primary", type: "button", text: "نزّل إكسل", onclick: () => exportBackup("xlsx") })))),
-    h("section", { class: "card" }, h("h2", { text: "مسابقة جديدة" }), h("div", { class: "form" },
-      h("p", { class: "hint", text: "بيحفظ المسابقة الحالية في الأرشيف بنتايجها، وبعدين يصفّر الدرجات ويفضل بنفس الأسماء والمهام والجايزة. الوقت النهائي بيتمسح فاكتب الجديد من الإعدادات." }),
-      h("label", { for: "cn", text: "اسم المسابقة اللي هتتأرشف" }), nm, h("div", {}, go),
-      confirmNew ? h("p", { class: "err", text: "الدرجات الحالية هتتصفّر. اضغط تاني للتأكيد، أو استنى ثواني وهيتلغى." }) : null)),
+    h("section", { class: "card" }, h("h2", { text: "إنهاء المسابقة" }), h("div", { class: "form" }, h("p", { class: "hint", text: "إنهاء المسابقة وترحيل الدرجات للدوري الكبير بقى من تبويب «الدوري الكبير». نزّل نسخة احتياطية قبلها." }))),
     h("section", { class: "card" }, h("h2", { text: "الأرشيف" }),
       archData === null ? h("div", { class: "empty", text: "بيحمّل…" }) : archData.length ? null : h("div", { class: "empty", text: "لسه مفيش مسابقات في الأرشيف." }), ...arch),
   ];
@@ -768,7 +855,7 @@ function adminView() {
     main.append(whoBar(), tabsBar());
     const d = data;
     const parts = tab === "confirm" || role !== "admin" ? (d.settings ? confirmTab(d) : [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من تبويب المهام.")])
-      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "theme" ? themeTab(d) : tab === "players" ? playersTab(d) : tab === "log" ? logTab(d) : tab === "backup" ? backupTab(d) : presentTab();
+      : tab === "tasks" ? tasksTab(d) : tab === "settings" ? settingsTab(d) : tab === "theme" ? themeTab(d) : tab === "players" ? playersTab(d) : tab === "league" ? leagueTab(d) : tab === "log" ? logTab(d) : tab === "backup" ? backupTab(d) : presentTab();
     parts.forEach((x) => x && main.appendChild(x));
   }
   wrap.appendChild(main);

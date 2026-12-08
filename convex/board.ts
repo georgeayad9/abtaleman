@@ -1,6 +1,6 @@
 import { query, mutation } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
-import { roleFor, requireStaff } from "./lib";
+import { roleFor, requireStaff, leagueStandings } from "./lib";
 
 // اللي بيشوفه الكل: المهام والترتيب والأخبار. مفيهوش أي كود.
 export const get = query({
@@ -71,6 +71,22 @@ export const get = query({
         }
       : null;
 
+    let league = null as null | {
+      name: string; prize: string; planned: number; contests: any[]; ranking: any[];
+    };
+    if (s && s.league) {
+      const st = await leagueStandings(ctx, s.league.startedAt);
+      league = {
+        name: s.league.name, prize: s.league.prize, planned: s.league.planned,
+        contests: st.contests,
+        ranking: st.ranking.map((r) => ({ id: r.key, name: r.name, total: r.total, played: r.played, per: r.per })),
+      };
+    }
+    const past = (await ctx.db.query("leagues").order("desc").take(10)).map((l) => ({
+      name: l.name, prize: l.prize, endedAt: l.endedAt, contests: l.contests, winner: l.winner ?? null,
+      top: l.ranking.slice(0, 3),
+    }));
+
     return {
       theme,
       settings: s
@@ -78,8 +94,11 @@ export const get = query({
             prize: s.prize,
             minPoints: s.minPoints,
             deadline: s.deadline ?? null,
+            lock: s.lock ? { at: s.lock.at, name: s.lock.name, score: s.lock.score } : null,
           }
         : null,
+      league,
+      pastLeagues: past,
       tasks: tasks.map((t) => ({
         id: t._id,
         title: t.title,
@@ -113,6 +132,10 @@ export const confirm = mutation({
   },
   handler: async (ctx, a) => {
     await requireStaff(ctx, a.code);
+    const settings = await ctx.db.query("settings").first();
+    if (settings && settings.lock) {
+      throw new ConvexError("المسابقة وقفت: " + settings.lock.name + " وصل للحد الأدنى. المسئول هو اللي يبدأ المسابقة الجديدة.");
+    }
     const player = await ctx.db.get(a.playerId);
     const task = await ctx.db.get(a.taskId);
     if (!player || !task) throw new ConvexError("المتسابق أو المهمة مش موجودين");
@@ -130,6 +153,18 @@ export const confirm = mutation({
         at: now, by, playerId: a.playerId, taskId: a.taskId,
         playerName: player.name, taskTitle: task.title, points: task.points, action: "add", via,
       });
+      // أول واحد يوصل للحد الأدنى: المسابقة تقفل أوتوماتيك
+      if (settings && settings.minPoints > 0) {
+        const mine = await ctx.db.query("completions").withIndex("by_player", (q) => q.eq("playerId", a.playerId)).collect();
+        let score = 0;
+        for (const c of mine) {
+          const t = c.taskId === a.taskId ? task : await ctx.db.get(c.taskId);
+          if (t) score += t.points;
+        }
+        if (score >= settings.minPoints) {
+          await ctx.db.patch(settings._id, { lock: { at: now, playerId: a.playerId, name: player.name, score } });
+        }
+      }
     }
     if (!a.done && existing) {
       await ctx.db.delete(existing._id);
