@@ -1,6 +1,6 @@
 import { query, mutation } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
-import { roleFor, requireStaff, leagueStandings } from "./lib";
+import { roleFor, requireStaff, leagueStandings, dayKey } from "./lib";
 
 // اللي بيشوفه الكل: المهام والترتيب والأخبار. مفيهوش أي كود.
 export const get = query({
@@ -96,6 +96,8 @@ export const get = query({
             deadline: s.deadline ?? null,
             lock: s.lock ? { at: s.lock.at, name: s.lock.name, score: s.lock.score } : null,
             results: s.lastResult ?? null,
+            waiting: !!s.waiting,
+            maxPerDay: s.maxPerDay ?? 2,
           }
         : null,
       league,
@@ -132,8 +134,11 @@ export const confirm = mutation({
     via: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
-    await requireStaff(ctx, a.code);
+    const role = await requireStaff(ctx, a.code);
     const settings = await ctx.db.query("settings").first();
+    if (settings && settings.waiting) {
+      throw new ConvexError("المسابقة الجديدة لسه ما بدأتش. المسئول هو اللي يبدأها.");
+    }
     if (settings && settings.lock) {
       throw new ConvexError("المسابقة وقفت: " + settings.lock.name + " وصل للحد الأدنى. المسئول هو اللي يبدأ المسابقة الجديدة.");
     }
@@ -148,6 +153,18 @@ export const confirm = mutation({
       .filter((q) => q.eq(q.field("taskId"), a.taskId))
       .first();
     const now = Date.now();
+    if (a.done && !existing && role === "servant") {
+      // الخادم مينفعش يأكّد أكتر من الحد في اليوم الواحد للولد (المسئول معفي عشان يصلّح الغلط)
+      const limit = settings && settings.maxPerDay !== undefined ? settings.maxPerDay : 2;
+      if (limit > 0) {
+        const mine = await ctx.db.query("completions").withIndex("by_player", (q) => q.eq("playerId", a.playerId)).collect();
+        const today = dayKey(now);
+        const n = mine.filter((c) => dayKey(c.at) === today).length;
+        if (n >= limit) {
+          throw new ConvexError(`${player.name} اتأكّدله ${n} مهمة النهاردة، والحد الأقصى ${limit} في اليوم. كمّل بكرة.`);
+        }
+      }
+    }
     if (a.done && !existing) {
       await ctx.db.insert("completions", { playerId: a.playerId, taskId: a.taskId, by, at: now });
       await ctx.db.insert("logs", {

@@ -47,6 +47,15 @@ export async function requireStaff(
   return r;
 }
 
+// مفتاح اليوم بتوقيت القاهرة (لو الـ Intl مش متاح بنستخدم UTC+2)
+export function dayKey(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+  } catch {
+    return new Date(ms + 2 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+}
+
 // ترتيب الدوري الكبير: مجموع درجات كل المسابقات اللي اتأرشفت من startedAt (كل واحد بيحتفظ بدرجاته حتى لو ما كسبش)
 export async function leagueStandings(ctx: QueryCtx | MutationCtx, startedAt: number) {
   const arch = (await ctx.db.query("archives").collect())

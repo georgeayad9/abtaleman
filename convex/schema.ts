@@ -29,6 +29,10 @@ export default defineSchema({
     // المسابقة اتقفلت أوتوماتيك لما أول واحد وصل للحد الأدنى
     lock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
     lastResult: v.optional(lastResultValidator),
+    // المسابقة الجديدة لسه ما بدأتش: المسئول بيكتب المهام وبعدين يدوس «ابدأ المسابقة»
+    waiting: v.optional(v.boolean()),
+    // أقصى عدد مهام الخادم يقدر يأكدها للولد في اليوم (٠ = من غير حد، والافتراضي ٢)
+    maxPerDay: v.optional(v.number()),
   }),
   tasks: defineTable({
     title: v.string(),
@@ -78,6 +82,8 @@ export default defineSchema({
     prevLogsFrom: v.optional(v.number()),
     prevDeadline: v.optional(v.number()),
     prevLastResult: v.optional(lastResultValidator),
+    prevWaiting: v.optional(v.boolean()),
+    waitingAfter: v.optional(v.boolean()),
     prevLock: v.optional(v.object({ at: v.number(), playerId: v.string(), name: v.string(), score: v.number() })),
   }),
   // الدوريات الكبيرة اللي خلصت

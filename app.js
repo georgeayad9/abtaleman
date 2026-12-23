@@ -78,7 +78,7 @@ let tab = "confirm", sel = null, kq = "", loginError = "", presentIdx = -1;
 let themeDraft = null, cachedTheme = null;
 try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
 const open = new Set();
-const draft = { lname: null, lprize: null, lplan: null, tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null, a1: "", a2: "" };
+const draft = { maxd: null, lname: null, lprize: null, lplan: null, tasks: null, prize: null, deadline: null, min: null, newCode: "", pname: "", cname: null, a1: "", a2: "" };
 let unsubRole = null, unsubCode = null, unsubLog = null, unsubArch = null, pending = false;
 let logData = null, archData = null, logQ = "", logOnlyRemoved = false, meQ = "";
 let lastUndo = null, undoTimer = null, confirmNew = false, confirmTimer = null, backupBusy = false;
@@ -348,9 +348,11 @@ function feedCard(d) {
   d.feed.forEach((f) => c.appendChild(h("div", { class: "feed" }, h("b", { text: f.who }), ` خلّص «${f.task}»`, h("small", { text: `أكّدها ${f.by} · ${ago(f.at)}` }))));
   return c;
 }
-function resultsShown(d) { return !!(d.settings && d.settings.results) && d.players.every((p) => p.score <= 0); }
+function resultsShown(d) { return !!(d.settings && d.settings.waiting); }
 function resultsCard(d) {
-  const r = d.settings.results, q = r.qualified;
+  const r = d.settings.results;
+  if (!r) return h("section", { class: "card results" }, h("h2", { text: "المسابقة الجديدة قريب" }), h("div", { class: "form" }, h("p", { class: "hint", text: "المسابقة الجديدة لسه ما بدأتش. انتظروها قريب!" })));
+  const q = r.qualified;
   return h("section", { class: "card results" },
     h("h2", { text: `انتهت ${r.name} 🎉` }),
     h("div", { class: "form" },
@@ -407,7 +409,8 @@ function leagueView(d) {
 }
 function mainBoard(d) {
   const list = activeRanked();
-  return [resultsShown(d) ? resultsCard(d) : null, strip(d), lockBanner(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
+  if (resultsShown(d)) return [resultsCard(d)];
+  return [strip(d), lockBanner(d), deadlineWarn(d), winnerBanner(d, list), selfCard(d),
     h("div", { class: "cols" }, h("div", { class: "stack" }, effectiveTheme().show.podium ? podium(list) : null, risersCard(d), boardCard(d, list)), h("div", { class: "stack" }, tasksCard(d), effectiveTheme().show.feed ? feedCard(d) : null))];
 }
 function stateCard(msg) { return h("div", { class: "card" }, h("div", { class: "empty", text: msg })); }
@@ -481,25 +484,32 @@ function confirmTab(d) {
       oninput: (e) => { kq = e.target.value; paint(); },
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); const hits = paint(); if (hits.length) pick(hits[0]); } } });
     paint();
-    return [d.settings && d.settings.lock ? lockWarn(d) : null, undoBar(), h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
+    return [d.settings && d.settings.waiting ? waitWarn() : null, d.settings && d.settings.lock ? lockWarn(d) : null, undoBar(), h("div", { class: "stickybar" }, inp), h("section", { class: "card" }, hint, list)];
   }
   const done = new Map(p.done.map((x) => [x.t, x.by]));
   const lk = d.settings && d.settings.lock;
+  const lim = d.settings && d.settings.maxPerDay !== undefined ? d.settings.maxPerDay : 2;
+  const today = new Date().toLocaleDateString("en-CA");
+  const todayN = p.done.filter((x) => new Date(x.at).toLocaleDateString("en-CA") === today).length;
+  const capped = role !== "admin" && lim > 0 && todayN >= lim;
   const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
-    h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `${fmt(p.score)} درجة · ${fmt(done.size)} من ${fmt(d.tasks.length)} مهمة` })),
+    h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `${fmt(p.score)} درجة · ${fmt(done.size)} من ${fmt(d.tasks.length)} مهمة` + (role !== "admin" && lim > 0 ? ` · النهاردة ${fmt(todayN)} من ${fmt(lim)}` : "") })),
     h("button", { class: "btn primary", type: "button", text: "ولد تاني", onclick: () => { sel = null; kq = ""; render(); const i = document.getElementById("kq"); if (i) i.focus(); } })));
   const card = h("section", { class: "card" }, h("h2", { text: "علّم المهام اللي خلّصها" }),
     ...d.tasks.map((t) => {
       const by = done.get(t.id), on = by !== undefined;
       return h("label", { class: "chk" },
-        h("input", { type: "checkbox", checked: on, onchange: async (e) => {
+        h("input", { type: "checkbox", checked: on, disabled: (!on && capped) || !!(d.settings && d.settings.waiting), onchange: async (e) => {
           const want = e.target.checked, box = e.target;
           if (await call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: want }, want ? "اتأكدت ✓" : "اتلغت")) setUndo({ pid: p.id, tid: t.id, want, name: p.name, task: t.title });
           else box.checked = !want;
         } }),
         h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
     }));
-  return [lk ? lockWarn(d) : null, undoBar(), bar, card];
+  return [d.settings && d.settings.waiting ? waitWarn() : null, lk ? lockWarn(d) : null, capped ? h("div", { class: "warn", role: "alert", text: `الولد ده اتأكّدله ${fmt(todayN)} مهمة النهاردة، وهو الحد الأقصى. كمّل بكرة.` }) : null, undoBar(), bar, card];
+}
+function waitWarn() {
+  return h("div", { class: "warn", role: "alert", text: "المسابقة الجديدة لسه ما بدأتش. المسئول هو اللي بيدوس «ابدأ المسابقة» بعد ما يكتب المهام." });
 }
 function lockWarn(d) {
   return h("div", { class: "warn", role: "alert", text: `المسابقة وقفت: ${d.settings.lock.name} وصل لـ ${fmt(d.settings.lock.score)} درجة. مفيش تأكيدات جديدة لحد ما المسئول يبدأ المسابقة التالية.` });
@@ -542,14 +552,17 @@ function settingsTab(d) {
   const prize = h("input", { id: "pz", type: "text", value: draft.prize ?? s.prize, oninput: (e) => { draft.prize = e.target.value; } });
   const dl = h("input", { id: "dl", type: "datetime-local", value: draft.deadline ?? toLocalInput(s.deadline), oninput: (e) => { draft.deadline = e.target.value; } });
   const mn = h("input", { id: "mn", type: "number", min: "0", value: String(draft.min ?? s.minPoints), oninput: (e) => { draft.min = e.target.value; } });
+  const md = h("input", { id: "md", type: "number", min: "0", max: "12", value: String(draft.maxd ?? (s.maxPerDay !== undefined ? s.maxPerDay : 2)), oninput: (e) => { draft.maxd = e.target.value; } });
   const nc = h("input", { id: "nc", type: "text", value: draft.newCode, placeholder: "كود جديد للخدام", oninput: (e) => { draft.newCode = e.target.value; } });
   return [
     h("section", { class: "card" }, h("h2", { text: "الجايزة والوقت" }), h("div", { class: "form" },
       h("label", { for: "pz", text: "اسم الجايزة" }), prize,
       h("div", { class: "two" }, h("div", {}, h("label", { for: "dl", text: "الوقت النهائي" }), dl), h("div", {}, h("label", { for: "mn", text: "الحد الأدنى للفوز" }), mn)),
+      h("label", { for: "md", text: "أقصى عدد مهام يأكّدها الخادم للولد في اليوم (٠ = من غير حد)" }), md,
+      h("p", { class: "hint", text: "عشان الولد ميخلّصش كل المهام في يوم واحد. المسئول معفي من الحد عشان يصلّح الغلط." }),
       h("div", {}, h("button", { class: "btn primary", type: "button", text: "حفظ الإعدادات", onclick: async () => {
         const ms = dl.value ? new Date(dl.value).getTime() : null;
-        if (await call(api.admin.saveSettings, { code: session.code, prize: prize.value, minPoints: Number(mn.value) || 0, deadline: ms }, "اتحفظت الإعدادات")) { draft.prize = draft.deadline = draft.min = null; }
+        if (await call(api.admin.saveSettings, { code: session.code, prize: prize.value, minPoints: Number(mn.value) || 0, deadline: ms, maxPerDay: Math.max(0, Math.round(Number(md.value) || 0)) }, "اتحفظت الإعدادات")) { draft.prize = draft.deadline = draft.min = draft.maxd = null; }
       } })))),
     h("section", { class: "card" }, h("h2", { text: "كود الخدام" }), h("div", { class: "form" },
       h("p", { class: "hint", text: "الخدام بيدخلوا من اللينك ده بالكود ده، وبيقدروا يأكّدوا المهام بس." }),
@@ -709,6 +722,20 @@ function endContestCard(d) {
   const no = L ? L.contests.length + 1 : null;
   const minP = d.settings ? d.settings.minPoints : 0;
   const qualNow = minP > 0 ? [...d.players].filter((p) => p.score >= minP).sort((a, b) => b.score - a.score) : [];
+  if (d.settings && d.settings.waiting) {
+    const st = d.settings;
+    return h("section", { class: "card" }, h("h2", { text: no ? `المسابقة الجديدة (رقم ${fmt(no)}) لسه ما بدأتش` : "المسابقة الجديدة لسه ما بدأتش" }), h("div", { class: "form" },
+      h("p", { class: "hint", text: "الجمهور شايف دلوقتي شاشة نتيجة المسابقة اللي فاتت. اكتب المهام الجديدة من تبويب «المهام»، وظبّط الجايزة والموعد من «الإعدادات»، وبعدين ابدأ." }),
+      h("ul", {}, h("li", { text: `المهام: ${fmt(d.tasks.length)} مهمة، مجموعها ${fmt(d.total)} درجة` }), h("li", { text: `الحد الأدنى للفوز: ${fmt(st.minPoints)} · الجايزة: ${st.prize || "—"}` }),
+        h("li", { text: st.deadline ? `الموعد النهائي: ${stamp(st.deadline)}` : "مفيش موعد نهائي لسه (اختياري)" })),
+      h("div", {}, h("button", { class: "btn primary", type: "button", text: "ابدأ المسابقة", onclick: async () => { await call(api.admin.startContest, { code: session.code }, "بدأت المسابقة الجديدة"); render(); } })),
+      archData && archData[0] && archData[0].undo ? h("div", {}, h("button", { class: "btn" + (confirmUndo ? " danger" : ""), type: "button", text: confirmUndo ? "أيوه، رجّع المسابقة اللي فاتت" : "تراجع عن إنهاء المسابقة (بالغلط)", onclick: async () => {
+        if (!confirmUndo) { confirmUndo = true; clearTimeout(undoTimer2); undoTimer2 = setTimeout(() => { confirmUndo = false; render(); }, 8000); render(); return; }
+        confirmUndo = false; clearTimeout(undoTimer2);
+        await call(api.admin.undoLastContest, { code: session.code }, "اتراجعنا: الدرجات رجعت زي ما كانت");
+        render();
+      } })) : null));
+  }
   const go = h("button", { class: "btn" + (confirmNew ? " danger" : " primary"), type: "button", text: confirmNew ? "أيوه، رحّل الدرجات وابدأ المسابقة التالية" : "إنهاء المسابقة وترحيل الدرجات", onclick: async () => {
     if (!confirmNew) { confirmNew = true; clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirmNew = false; render(); }, 12000); render(); return; }
     confirmNew = false; clearTimeout(confirmTimer);

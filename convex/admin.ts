@@ -69,6 +69,7 @@ export const saveSettings = mutation({
     prize: v.string(),
     minPoints: v.number(),
     deadline: v.union(v.number(), v.null()),
+    maxPerDay: v.optional(v.number()),
   },
   handler: async (ctx, a) => {
     await requireAdmin(ctx, a.code);
@@ -77,6 +78,7 @@ export const saveSettings = mutation({
       prize: a.prize.trim().slice(0, 80),
       minPoints: Math.max(0, Math.round(a.minPoints)),
       deadline: a.deadline ?? undefined,
+      ...(a.maxPerDay !== undefined ? { maxPerDay: Math.max(0, Math.min(12, Math.round(a.maxPerDay))) } : {}),
     });
   },
 });
@@ -401,7 +403,7 @@ export const startNewContest = mutation({
       await ctx.db.insert("undoSnapshots", {
         archiveId,
         comps: comps.map((c) => ({ playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at })),
-        prevLogsFrom: s.logsFrom, prevDeadline: s.deadline, prevLock: s.lock, prevLastResult: s.lastResult,
+        prevLogsFrom: s.logsFrom, prevDeadline: s.deadline, prevLock: s.lock, prevLastResult: s.lastResult, prevWaiting: s.waiting, waitingAfter: true,
       });
     }
     for (const c of comps) await ctx.db.delete(c._id);
@@ -409,7 +411,7 @@ export const startNewContest = mutation({
     const q = s.minPoints > 0 ? ranking.filter((r) => r.score >= s.minPoints) : [];
     if (s.lock) q.sort((x, y) => (y.id === s.lock!.playerId ? 1 : 0) - (x.id === s.lock!.playerId ? 1 : 0));
     await ctx.db.patch(s._id, {
-      logsFrom: now, deadline: undefined, lock: undefined,
+      logsFrom: now, deadline: undefined, lock: undefined, waiting: true,
       lastResult: {
         name: a.name.trim().slice(0, 80) || `المسابقة ${doneBefore + 1}`,
         endedAt: now, prize: s.prize, minPoints: s.minPoints,
@@ -417,6 +419,18 @@ export const startNewContest = mutation({
         playersWithScore: ranking.length,
       },
     });
+  },
+});
+
+// المسئول يبدأ المسابقة الجديدة بعد ما يكتب المهام: الصفحة العامة بتتحوّل للمسابقة الجديدة
+export const startContest = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    if (!s.waiting) throw new ConvexError("المسابقة شغّالة بالفعل");
+    if (!(await ctx.db.query("tasks").first())) throw new ConvexError("اكتب مهام المسابقة الجديدة الأول من تبويب المهام");
+    await ctx.db.patch(s._id, { waiting: undefined, lock: undefined, lastResult: undefined });
   },
 });
 
@@ -431,12 +445,13 @@ export const undoLastContest = mutation({
     if (await ctx.db.query("completions").first()) {
       throw new ConvexError("المسابقة الجديدة بدأت وفيها درجات، فمينفعش التراجع دلوقتي");
     }
+    if (snap.waitingAfter && !s.waiting) throw new ConvexError("المسابقة الجديدة بدأت، فمينفعش التراجع دلوقتي");
     const arch = await ctx.db.get(snap.archiveId);
     for (const c of snap.comps) {
       const [pl, tk] = await Promise.all([ctx.db.get(c.playerId), ctx.db.get(c.taskId)]);
       if (pl && tk) await ctx.db.insert("completions", { playerId: c.playerId, taskId: c.taskId, by: c.by, at: c.at });
     }
-    await ctx.db.patch(s._id, { logsFrom: snap.prevLogsFrom, deadline: snap.prevDeadline, lock: snap.prevLock, lastResult: snap.prevLastResult });
+    await ctx.db.patch(s._id, { logsFrom: snap.prevLogsFrom, deadline: snap.prevDeadline, lock: snap.prevLock, lastResult: snap.prevLastResult, waiting: snap.prevWaiting });
     if (arch) await ctx.db.delete(arch._id);
     await ctx.db.delete(snap._id);
   },
@@ -496,8 +511,9 @@ export const archivesList = query({
     await requireAdmin(ctx, a.code);
     const rows = await ctx.db.query("archives").order("desc").take(30);
     const snap = await ctx.db.query("undoSnapshots").first();
+    const s0 = await ctx.db.query("settings").first();
     return rows.map((r) => ({
-      undo: !!snap && snap.archiveId === r._id,
+      undo: !!snap && snap.archiveId === r._id && (!snap.waitingAfter || !!s0?.waiting),
       id: r._id, name: r.name, endedAt: r.endedAt, prize: r.prize, minPoints: r.minPoints,
       total: r.total, playersCount: r.playersCount, winner: r.winner ?? null,
       rankedCount: r.ranking.length, top: r.ranking.slice(0, 10),
@@ -573,7 +589,7 @@ export const recoverLastContest = internalMutation({
     for (const c of state.values()) {
       if (tasks.has(c.taskId) && players.has(c.playerId)) await ctx.db.insert("completions", c);
     }
-    await ctx.db.patch(s._id, { logsFrom: arch.length > 1 ? arch[1].endedAt : undefined, lock: undefined, lastResult: undefined });
+    await ctx.db.patch(s._id, { logsFrom: arch.length > 1 ? arch[1].endedAt : undefined, lock: undefined, lastResult: undefined, waiting: undefined });
     await ctx.db.delete(last._id);
     for (const old of await ctx.db.query("undoSnapshots").collect()) await ctx.db.delete(old._id);
     return report;
