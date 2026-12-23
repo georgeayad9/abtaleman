@@ -33,6 +33,9 @@ export default defineSchema({
     waiting: v.optional(v.boolean()),
     // أقصى عدد مهام الخادم يقدر يأكدها للولد في اليوم (٠ = من غير حد، والافتراضي ٢)
     maxPerDay: v.optional(v.number()),
+    // موسم الصفحة العامة: فاضي = تلقائي حسب التاريخ، أو مفتاح موسم مثبّت. والتأثيرات تتقفل لو false
+    season: v.optional(v.string()),
+    seasonFx: v.optional(v.boolean()),
   }),
   tasks: defineTable({
     title: v.string(),

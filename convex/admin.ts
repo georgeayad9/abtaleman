@@ -597,3 +597,15 @@ export const recoverLastContest = internalMutation({
     return report;
   },
 });
+
+const SEASON_KEYS = ["nativityFast", "christmas", "lent", "passion", "easter", "apostles", "annual", "virgin", "nayrouz"];
+// موسم الصفحة العامة: null = تلقائي حسب التاريخ
+export const saveSeason = mutation({
+  args: { code: v.string(), season: v.union(v.string(), v.null()), fx: v.boolean() },
+  handler: async (ctx, a) => {
+    await requireAdmin(ctx, a.code);
+    const s = await ensureSettings(ctx);
+    if (a.season !== null && !SEASON_KEYS.includes(a.season)) throw new ConvexError("موسم مش معروف");
+    await ctx.db.patch(s._id, { season: a.season ?? undefined, seasonFx: a.fx ? undefined : false });
+  },
+});

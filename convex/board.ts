@@ -98,6 +98,8 @@ export const get = query({
             results: s.lastResult ?? null,
             waiting: !!s.waiting,
             maxPerDay: s.maxPerDay ?? 2,
+            season: s.season ?? null,
+            seasonFx: s.seasonFx !== false,
           }
         : null,
       league,

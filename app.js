@@ -1,6 +1,7 @@
 import { ConvexClient } from "https://esm.sh/convex@1.17.4/browser";
 import { anyApi } from "https://esm.sh/convex@1.17.4/server";
 import { CONVEX_URL } from "./config.js";
+import { SEASONS, seasonFor, setFx, ornamentEl } from "./seasons.js";
 
 const api = anyApi;
 const root = document.getElementById("app");
@@ -216,11 +217,40 @@ function ranked() {
 
 const activeRanked = () => ranked().filter((p) => p.score > 0);
 
+/* ---------- مواسم السنة القبطية (الصفحة العامة بس) ---------- */
+const previewKey = () => { try { return sessionStorage.getItem("lb_season_preview"); } catch (e) { return null; } };
+function activeSeason() {
+  if (isAdminRoute()) return null;
+  const st = data && data.settings;
+  const key = previewKey() || (st && st.season) || seasonFor(new Date());
+  return SEASONS.find((x) => x.key === key) || SEASONS.find((x) => x.key === "annual");
+}
+function withSeason(t) {
+  const sn = activeSeason();
+  return sn && sn.colors ? { ...t, colors: { ...t.colors, ...sn.colors } } : t;
+}
+function syncSeason() {
+  const sn = activeSeason(), cl = document.documentElement.classList;
+  [...cl].filter((c) => c.startsWith("season-")).forEach((c) => cl.remove(c));
+  if (sn) cl.add("season-" + sn.key);
+  const fxOn = !!(sn && sn.fx && presentIdx < 0 && !(data && data.settings && data.settings.seasonFx === false));
+  setFx(fxOn ? sn.fx : null, fxOn ? sn.fxc : "");
+  const old = document.querySelector(".season-chip");
+  if (old) old.remove();
+  if (sn && previewKey()) document.body.appendChild(h("button", { class: "season-chip", type: "button", text: `معاينة موسم «${sn.name}» · اضغط للإلغاء`, onclick: () => { try { sessionStorage.removeItem("lb_season_preview"); } catch (e) { /* عادي */ } render(); } }));
+}
+function seasonBanner() {
+  const sn = activeSeason();
+  if (!sn) return null;
+  return h("section", { class: "season-verse", "aria-label": "آية الموسم" }, h("p", { text: sn.verse }), sn.ref ? h("small", { text: sn.ref }) : null);
+}
+
 /* ---------- الأجزاء المشتركة ---------- */
 function header(sub, extra) {
   const th = effectiveTheme();
-  return h("header", { class: "hero" }, h("div", { class: "hero-in" },
-    h("img", { class: "logo", src: th.logoUrl || "logo.png", alt: "اللوجو" }),
+  const sn = activeSeason(), logo = h("img", { class: "logo", src: th.logoUrl || "logo.png", alt: "اللوجو" });
+  return h("header", { class: "hero" + (sn && sn.d ? " has-orn" : "") }, h("div", { class: "hero-in" },
+    sn && sn.d ? h("div", { class: "logo-wrap" }, ornamentEl(sn), logo) : logo,
     h("div", { class: "grow" }, h("h1", { text: th.siteTitle }), h("p", { text: sub })),
     extra));
 }
@@ -422,6 +452,8 @@ function publicView() {
   const wrap = h("div", {});
   wrap.appendChild(header(effectiveTheme().siteSub, h("div", { class: "live" }, h("i"), "بيتحدّث مباشرة")));
   const main = h("main");
+  const vb = seasonBanner();
+  if (vb) main.appendChild(vb);
   if (loadErr && !data) main.appendChild(stateCard("مش قادر يتصل بالسيرفر. اتأكد من النت وحدّث الصفحة."));
   else if (!data) main.appendChild(stateCard("بيحمّل…"));
   else if (!data.settings) main.appendChild(stateCard("المسابقة لسه ما اتجهّزتش."));
@@ -918,7 +950,26 @@ function themeTab() {
     saved.logoUrl ? h("div", {}, h("button", { class: "btn small danger", type: "button", text: "رجّع اللوجو الأصلي", onclick: () => call(api.admin.clearThemeFile, { code: session.code, kind: "logo" }, "رجع اللوجو الأصلي") })) : null,
     h("p", { class: "hint", text: "الأجزاء اللي تظهر في الصفحة العامة:" }),
     toggle("podium", "منصة المراكز الأولى"), toggle("feed", "آخر الأخبار"), toggle("note", "جملة «نفّذ المهام وابعت الإثبات» تحت المهام")));
-  return [bar, presets, colors, fonts, shape, page];
+  return [bar, seasonCard(), presets, colors, fonts, shape, page];
+}
+function seasonCard() {
+  const st = (data && data.settings) || {};
+  const auto = SEASONS.find((x) => x.key === seasonFor(new Date()));
+  const cur = draft.sn ?? (st.season || "auto"), fx = draft.sfx ?? (st.seasonFx !== false);
+  const sel = h("select", { id: "sn", onchange: (e) => { draft.sn = e.target.value; } },
+    h("option", { value: "auto", selected: cur === "auto", text: `تلقائي حسب التاريخ (دلوقتي: ${auto.name})` }),
+    ...SEASONS.map((x) => h("option", { value: x.key, selected: cur === x.key, text: x.key === "annual" ? "سنوي (من غير موسم)" : `${x.name} (${x.dates})` })));
+  const cb = h("input", { type: "checkbox", checked: fx, onchange: (e) => { draft.sfx = e.target.checked; } });
+  return h("section", { class: "card" }, h("h2", { text: "موسم الصفحة العامة" }), h("div", { class: "form" },
+    h("p", { class: "hint", text: "الصفحة العامة بتغيّر لونها وزينة اللوجو والآية حسب موسم السنة القبطية لوحدها. تقدر تثبّت موسم معيّن أو تقفل التأثيرات." }),
+    h("label", { class: "f", for: "sn", text: "الموسم" }), sel,
+    h("label", { class: "tog" }, cb, "تأثيرات الحركة (تلج، نجوم، شرارات، بتلات)"),
+    h("div", {}, h("button", { class: "btn primary", type: "button", text: "حفظ الموسم", onclick: async () => {
+      if (await call(api.admin.saveSeason, { code: session.code, season: sel.value === "auto" ? null : sel.value, fx: cb.checked }, "اتحفظ الموسم")) { draft.sn = draft.sfx = null; }
+    } })),
+    h("b", { text: "جرّب موسم من غير ما تحفظه" }),
+    h("p", { class: "hint", text: "بيفتح الصفحة العامة بالموسم ده عندك إنت بس، وفيه زرار صغير تلغي بيه المعاينة." }),
+    h("div", { class: "chips" }, ...SEASONS.map((x) => h("button", { class: "btn small", type: "button", text: x.name, onclick: () => { try { sessionStorage.setItem("lb_season_preview", x.key); } catch (e) { /* عادي */ } location.hash = ""; } })))));
 }
 const ico = (paths) => { const e = h("span", { class: "ico", "aria-hidden": "true" }); e.innerHTML = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`; return e; };
 const ICONS = {
@@ -1324,10 +1375,11 @@ function tick() {
   document.querySelectorAll(".cd").forEach((el) => { const dl = Number(el.dataset.dl) || null; el.textContent = cdText(dl); });
 }
 function render() {
-  applyTheme(effectiveTheme());
+  applyTheme(withSeason(effectiveTheme()));
   root.textContent = "";
   root.appendChild(isAdminRoute() ? adminView() : publicView());
   if (presentIdx >= 0 && data && data.settings) root.appendChild(presentView());
+  syncSeason();
   tick();
 }
 function scheduleRender() {
