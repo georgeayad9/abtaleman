@@ -936,7 +936,17 @@ const ICONS = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
 };
 const go = (t) => { tab = t; window.scrollTo(0, 0); render(); };
-const PARENT = { confirm: "home", contest: "home", tasks: "contest", players: "home", results: "home", log: "home", present: "home", more: "home", theme: "more", backup: "more", codes: "more" };
+const PARENT = { confirm: "home", contest: "home", tasks: "home", players: "home", results: "home", log: "home", present: "home", more: "home", theme: "home", backup: "home", codes: "home" };
+// ٥ أقسام بس: كل قسم فيه صفحات فرعية بتتبدّل بشريط فوق
+const GROUPS = { items: ["tasks", "players"], setup: ["contest", "theme", "codes", "present"], archive: ["results", "log", "backup"] };
+const GTITLE = { items: "المهام والمتسابقين", setup: "الإعداد", archive: "الأرشيف والنتايج" };
+const SEG = { tasks: "المهام", players: "المتسابقين", contest: "المسابقة", theme: "المظهر", codes: "الأكواد", present: "العرض", results: "النتايج والدوري", log: "سجل النشاط", backup: "النسخ والأرشيف" };
+const groupOf = (t) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(t));
+function segBar() {
+  const g = groupOf(tab);
+  if (!g) return null;
+  return h("div", { class: "seg", role: "tablist", "aria-label": GTITLE[g] }, ...GROUPS[g].map((k) => h("button", { class: k === tab ? "on" : "", type: "button", role: "tab", "aria-selected": k === tab ? "true" : "false", text: SEG[k], onclick: () => go(k) })));
+}
 const TITLE = { confirm: "تأكيد المهام", contest: "المسابقة", tasks: "المهام", players: "المتسابقين", results: "النتايج والدوري", log: "سجل النشاط", present: "العرض والتحميل", more: "القائمة", theme: "المظهر", backup: "النسخ الاحتياطية والأرشيف", codes: "الأكواد" };
 function shortLeft(dl) {
   if (!dl) return "من غير موعد نهائي";
@@ -1079,9 +1089,9 @@ function contestTab(d) {
 function moreTab() {
   const row = (key, icon, title, cap) => h("button", { class: "adm-row", type: "button", onclick: () => go(key) }, ico(ICONS[icon]), h("span", { class: "grow" }, h("b", { text: title }), h("small", { text: cap })), h("span", { class: "chev", text: "‹" }));
   return [
-    row("theme", "brush", "المظهر", "الألوان والخطوط واللوجو"),
-    row("backup", "save", "النسخ الاحتياطية والأرشيف", "نزّل نسخة قبل أي تعديل كبير"),
-    row("codes", "key", "الأكواد", "كود الخدام وكود المسئول"),
+    row("tasks", "people", "المهام والمتسابقين", "مهام المسابقة وأسماء المتسابقين"),
+    row("contest", "trophy", "الإعداد", "المسابقة · المظهر · الأكواد · العرض"),
+    row("results", "chart", "الأرشيف والنتايج", "الدوري · سجل النشاط · النسخ الاحتياطية"),
     h("a", { class: "adm-row", href: "#" }, h("span", { class: "grow" }, h("b", { text: "الصفحة العامة" }), h("small", { text: "اللي بيشوفه المخدومين" })), h("span", { class: "chev", text: "‹" })),
     h("button", { class: "btn danger", type: "button", text: "خروج", onclick: () => { session = null; tab = "home"; saveSession(); watchRole(); render(); } }),
   ];
@@ -1096,26 +1106,25 @@ function admBar() {
   const parent = role === "admin" ? PARENT[tab] : null;
   return h("div", { class: "adm-bar" },
     parent ? h("button", { class: "adm-back", type: "button", "aria-label": "رجوع", text: "›", onclick: () => go(parent) }) : null,
-    h("h1", { text: role === "admin" ? (TITLE[tab] || "") : "تأكيد المهام" }),
+    h("h1", { text: role === "admin" ? (GTITLE[groupOf(tab)] || TITLE[tab] || "") : "تأكيد المهام" }),
     role !== "admin" ? h("button", { class: "btn small", type: "button", text: "خروج", onclick: () => { session = null; saveSession(); watchRole(); render(); } }) : null);
 }
 function admNav() {
-  const active = tab === "confirm" ? "confirm" : ["more", "theme", "backup", "codes"].includes(tab) ? "more" : tab === "home" ? "home" : "";
+  const active = tab === "confirm" ? "confirm" : tab === "home" ? "home" : "more";
   const item = (key, icon, label) => h("button", { class: "nv" + (active === key ? " on" : ""), type: "button", onclick: () => go(key) }, ico(ICONS[icon]), label);
   return h("nav", { class: "adm-nav", "aria-label": "التنقل" }, item("home", "home", "الرئيسية"),
     h("button", { class: "nv-main", type: "button", onclick: () => go("confirm") }, ico(ICONS.check), "تأكيد المهام"), item("more", "menu", "القائمة"));
 }
 function admSide() {
   const th = effectiveTheme();
-  const act = tab === "tasks" ? "contest" : tab;
-  const it = (key, icon, label, cls) => h("button", { class: "sd" + (act === key ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => go(key) }, ico(ICONS[icon]), label);
+  const g = groupOf(tab);
+  const it = (on, key, icon, label, cls) => h("button", { class: "sd" + (on ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => go(key) }, ico(ICONS[icon]), label);
   return h("aside", { class: "adm-side", "aria-label": "القائمة الجانبية" },
     h("div", { class: "sd-head" }, h("img", { class: "logo-s", src: th.logoUrl || "logo.png", alt: "" }), h("b", { text: "لوحة الخدام" })),
-    it("home", "home", "الرئيسية"), it("confirm", "check", "تأكيد المهام", "main"),
-    h("div", { class: "sd-sep", text: "المسابقة" }),
-    it("contest", "trophy", "المسابقة"), it("players", "people", "المتسابقين"), it("results", "chart", "النتايج والدوري"), it("log", "clock", "سجل النشاط"),
-    h("div", { class: "sd-sep", text: "أخرى" }),
-    it("present", "screen", "العرض والتحميل"), it("theme", "brush", "المظهر"), it("backup", "save", "النسخ والأرشيف"), it("codes", "key", "الأكواد"),
+    it(tab === "home", "home", "home", "الآن"), it(tab === "confirm", "confirm", "check", "تأكيد المهام", "main"),
+    it(g === "items", g === "items" ? tab : "tasks", "people", "المهام والمتسابقين"),
+    it(g === "setup", g === "setup" ? tab : "contest", "brush", "الإعداد"),
+    it(g === "archive", g === "archive" ? tab : "results", "save", "الأرشيف والنتايج"),
     h("a", { class: "sd link", href: "#", text: "الصفحة العامة" }),
     h("button", { class: "sd", type: "button", text: "خروج", onclick: () => { session = null; tab = "home"; saveSession(); watchRole(); render(); } }));
 }
@@ -1142,6 +1151,8 @@ function adminView() {
     : tab === "home" ? homeTab(d) : tab === "contest" ? contestTab(d) : tab === "tasks" ? tasksTab(d) : tab === "players" ? playersTab(d)
     : tab === "results" ? leagueTab(d) : tab === "log" ? logTab(d) : tab === "present" ? presentTab() : tab === "more" ? moreTab()
     : tab === "theme" ? themeTab(d) : tab === "backup" ? backupTab(d) : tab === "codes" ? settingsTab(d) : homeTab(d);
+  const sg = role === "admin" ? segBar() : null;
+  if (sg) main.appendChild(sg);
   parts.forEach((x) => x && main.appendChild(x));
   col.appendChild(main);
   page.appendChild(col);

@@ -312,3 +312,10 @@ main.adm-main{max-width:640px;padding:8px 16px 120px;gap:14px}
   .adm.has-side .lvg{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 290px}
   .lv-prev{display:grid;gap:10px;align-content:start;position:sticky;top:16px}
 }
+
+/* شريط الصفحات الفرعية */
+.seg{display:flex;gap:8px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}
+.seg::-webkit-scrollbar{display:none}
+.seg button{flex:none;min-height:42px;padding:0 18px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
+.seg button.on{background:var(--red);border-color:var(--red);color:var(--on-primary)}
+@media (min-width:960px){.adm.has-side main.wide2>.seg{grid-column:1/-1}}
