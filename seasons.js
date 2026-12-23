@@ -17,8 +17,8 @@ export function seasonFor(date = new Date()) {
   if (t >= E + 50 * DAY && t <= Date.UTC(y, 6, 11)) return "apostles";
   if (md >= 807 && md <= 822) return "virgin";
   if (md >= ((y + 1) % 4 === 0 ? 912 : 911) && md <= 929) return "nayrouz";
-  if (md >= 1125 || md <= 106) return "nativityFast";
-  if (md >= 107 && md <= 119) return "christmas";
+  if (md >= 1225 || md <= 107) return "christmas";
+  if (md >= 1125 && md <= 1224) return "nativityFast";
   return "annual";
 }
 
@@ -32,10 +32,10 @@ const P = {
 const C = (primary, header, accent, accent2, bg, surface, ink, muted, line, tint) => ({ primary, header, accent, accent2, bg, surface, ink, muted, line, tint });
 
 export const SEASONS = [
-  { key: "nativityFast", name: "صوم الميلاد والتسبحة", dates: "٢٥ نوفمبر – ٦ يناير", d: P.lamp, orn: "#f0c04a", fx: "stars", fxc: "#f6e3a0",
+  { key: "nativityFast", name: "صوم الميلاد والتسبحة", dates: "٢٥ نوفمبر – ٢٤ ديسمبر", d: P.lamp, orn: "#f0c04a", fx: "stars", fxc: "#f6e3a0",
     verse: "الشَّعْبُ السَّالِكُ فِي الظُّلْمَةِ أَبْصَرَ نُورًا عَظِيمًا", ref: "إشعياء ٩: ٢",
     colors: C("#f0c04a", "#0b1330", "#f0c04a", "#c9962b", "#141f3d", "#1d2c58", "#fbeec6", "#c6cde6", "#34478a", "#2a3a6e") },
-  { key: "christmas", name: "الميلاد", dates: "٧ – ١٩ يناير", d: P.star, orn: "#f6c744", fx: "snow", fxc: "#ffffff",
+  { key: "christmas", name: "الكريسماس والميلاد", dates: "٢٥ ديسمبر – ٧ يناير", hat: true, d: P.star, orn: "#f6c744", fx: "snow", fxc: "#ffffff",
     verse: "أَنَّهُ وُلِدَ لَكُمُ الْيَوْمَ فِي مَدِينَةِ دَاوُدَ مُخَلِّصٌ هُوَ الْمَسِيحُ الرَّبُّ", ref: "لوقا ٢: ١١",
     colors: C("#f6c744", "#7e1717", "#f6c744", "#d89b2b", "#143d2c", "#1d5239", "#ffffff", "#cfe6d8", "#2f7552", "#2a6a49") },
   { key: "lent", name: "الصوم الكبير", dates: "٥٥ يوم قبل القيامة", d: "", orn: "", fx: "", fxc: "",
@@ -60,12 +60,24 @@ export const SEASONS = [
     colors: C("#8a0000", "#6e0000", "#f0c04a", "#c07830", "#f5e8de", "#ffffff", "#2a1210", "#6e5646", "#e4c9b4", "#f6d9b8") },
 ];
 
+const HAT = '<svg viewBox="0 0 100 80" width="84" height="67" focusable="false"><path d="M12 58C16 30 38 10 66 14c10 2 18 8 20 16-6 4-6 18 2 28z" fill="#d32f2f"/><rect x="4" y="54" width="92" height="18" rx="9" fill="#ffffff"/><circle cx="86" cy="30" r="9" fill="#ffffff"/></svg>';
 export function ornamentEl(sn) {
-  const w = document.createElement("span");
-  w.className = "orn";
-  w.setAttribute("aria-hidden", "true");
-  w.innerHTML = `<svg width="38" height="38" viewBox="0 0 40 40" focusable="false"><path d="${sn.d}" fill="${sn.orn}"/></svg>`;
-  return w;
+  const f = document.createDocumentFragment();
+  if (sn.d) {
+    const w = document.createElement("span");
+    w.className = "orn" + (sn.hat ? " corner" : "");
+    w.setAttribute("aria-hidden", "true");
+    w.innerHTML = `<svg width="38" height="38" viewBox="0 0 40 40" focusable="false"><path d="${sn.d}" fill="${sn.orn}"/></svg>`;
+    f.appendChild(w);
+  }
+  if (sn.hat) {
+    const t = document.createElement("span");
+    t.className = "hat";
+    t.setAttribute("aria-hidden", "true");
+    t.innerHTML = HAT;
+    f.appendChild(t);
+  }
+  return f;
 }
 
 /* التأثيرات: canvas خفيف، بيقف لو التبويب مخفي أو الجهاز عامل «تقليل الحركة» */

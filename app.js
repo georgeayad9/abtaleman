@@ -249,8 +249,8 @@ function seasonBanner() {
 function header(sub, extra) {
   const th = effectiveTheme();
   const sn = activeSeason(), logo = h("img", { class: "logo", src: th.logoUrl || "logo.png", alt: "اللوجو" });
-  return h("header", { class: "hero" + (sn && sn.d ? " has-orn" : "") }, h("div", { class: "hero-in" },
-    sn && sn.d ? h("div", { class: "logo-wrap" }, ornamentEl(sn), logo) : logo,
+  return h("header", { class: "hero" + (sn && (sn.d || sn.hat) ? " has-orn" : "") }, h("div", { class: "hero-in" },
+    sn && (sn.d || sn.hat) ? h("div", { class: "logo-wrap" }, ornamentEl(sn), logo) : logo,
     h("div", { class: "grow" }, h("h1", { text: th.siteTitle }), h("p", { text: sub })),
     extra));
 }
