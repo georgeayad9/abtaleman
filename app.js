@@ -74,6 +74,8 @@ let client = null, data = null, loadErr = false;
 let session = null;
 try { session = JSON.parse(localStorage.getItem("lb_session") || "null"); } catch (e) { session = null; }
 let role, servantCode = null;
+let hsel = null, hq = "", sheetScroll = 0;
+const dayOfMs = (ms) => new Date(ms - 4 * 36e5).toLocaleDateString("en-CA"); // اليوم بيبدأ ٤ الفجر
 let tab = "home", sel = null, kq = "", loginError = "", presentIdx = -1;
 let themeDraft = null, cachedTheme = null;
 try { cachedTheme = JSON.parse(localStorage.getItem("lb_theme") || "null"); } catch (e) { cachedTheme = null; }
@@ -714,6 +716,18 @@ async function exportBackup(kind) {
   } catch (e) { toast(errMsg(e), true); }
   finally { backupBusy = false; }
 }
+function startBox() {
+  const upd = () => { const n = Math.round(Number(draft.sdays ?? "14") || 0); return n > 0 ? `العدّاد هيشتغل دلوقتي وهيخلص ${stamp(Date.now() + n * 864e5)}` : "من غير مدة: هيمشي بالموعد اللي ظبطته في الإعدادات (لو فيه)."; };
+  const note = h("p", { class: "hint", text: upd() });
+  const inp = h("input", { id: "sd", type: "number", inputmode: "numeric", min: "0", max: "120", value: draft.sdays ?? "14", "aria-label": "مدة المسابقة بالأيام", oninput: (e) => { draft.sdays = e.target.value; note.textContent = upd(); } });
+  return h("div", { class: "sbox" }, h("label", { class: "sb-l", for: "sd" }, "مدة المسابقة بالأيام"), h("div", { class: "sb-r" }, inp, h("span", { text: "يوم" })), note,
+    h("button", { class: "btn primary", type: "button", text: "ابدأ المسابقة وشغّل العدّاد", onclick: async () => {
+      const n = Math.round(Number(inp.value) || 0);
+      const args = { code: session.code }; if (n > 0) args.deadline = Date.now() + n * 864e5;
+      if (await call(api.admin.startContest, args, "بدأت المسابقة الجديدة والعدّاد اشتغل")) draft.sdays = null;
+      render();
+    } }));
+}
 function endContestCard(d) {
   const L = d.league, lk = d.settings && d.settings.lock;
   const no = L ? L.contests.length + 1 : null;
@@ -724,8 +738,8 @@ function endContestCard(d) {
     return h("section", { class: "card" }, h("h2", { text: no ? `المسابقة الجديدة (رقم ${fmt(no)}) لسه ما بدأتش` : "المسابقة الجديدة لسه ما بدأتش" }), h("div", { class: "form" },
       h("p", { class: "hint", text: "الجمهور شايف دلوقتي شاشة نتيجة المسابقة اللي فاتت. اكتب المهام الجديدة من «المهام» تحت، وظبّط الجايزة والموعد فوق، وبعدين ابدأ." }),
       h("ul", {}, h("li", { text: `المهام: ${fmt(d.tasks.length)} مهمة، مجموعها ${fmt(d.total)} درجة` }), h("li", { text: `الحد الأدنى للفوز: ${fmt(st.minPoints)} · الجايزة: ${st.prize || "—"}` }),
-        h("li", { text: st.deadline ? `الموعد النهائي: ${stamp(st.deadline)}` : "مفيش موعد نهائي لسه (اختياري)" })),
-      h("div", {}, h("button", { class: "btn primary", type: "button", text: "ابدأ المسابقة", onclick: async () => { await call(api.admin.startContest, { code: session.code }, "بدأت المسابقة الجديدة"); render(); } })),
+        h("li", { text: st.deadline ? `موعد نهائي متظبط: ${stamp(st.deadline)} (بيتغيّر لو حطّيت مدة تحت)` : "مفيش موعد نهائي لسه، حط مدة بالأيام تحت." })),
+      startBox(),
       archData && archData[0] && archData[0].undo ? h("div", {}, h("button", { class: "btn" + (confirmUndo ? " danger" : ""), type: "button", text: confirmUndo ? "أيوه، رجّع المسابقة اللي فاتت" : "تراجع عن إنهاء المسابقة (بالغلط)", onclick: async () => {
         if (!confirmUndo) { confirmUndo = true; clearTimeout(undoTimer2); undoTimer2 = setTimeout(() => { confirmUndo = false; render(); }, 8000); render(); return; }
         confirmUndo = false; clearTimeout(undoTimer2);
@@ -936,6 +950,81 @@ function stepper(wt, lk) {
   const st = (n, label) => h("span", { class: "stp" + (n < cur ? " done" : n === cur ? " cur" : "") }, h("i", { text: n < cur ? "✓" : fmt(n) }), label);
   return h("div", { class: "stepper", "aria-label": "مراحل المسابقة" }, st(1, "جهّز"), h("span", { class: "ln" }), st(2, "شغّالة"), h("span", { class: "ln" }), st(3, "انتهت"));
 }
+function liveBoard(d) {
+  const s = d.settings, minP = s.minPoints || 0, lim = s.maxPerDay !== undefined ? s.maxPerDay : 2, today = dayOfMs(Date.now());
+  const ranked = [...d.players].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "ar"));
+  const rankOf = new Map(ranked.map((p, i) => [p.id, i + 1]));
+  if (hsel && !rankOf.has(hsel)) hsel = null;
+  const list = h("div", { class: "krows" });
+  const paint = () => {
+    const q = arNorm(hq); list.textContent = "";
+    const rows = ranked.filter((p) => !q || arNorm(p.name).includes(q));
+    if (!rows.length) { list.appendChild(h("div", { class: "empty", text: ranked.length ? "مفيش اسم بالشكل ده." : "لسه مفيش متسابقين." })); return; }
+    rows.forEach((p) => {
+      const n = p.done.filter((x) => dayOfMs(x.at) === today).length;
+      const pct = minP > 0 ? Math.min(100, Math.round(p.score / minP * 100)) : 0;
+      list.appendChild(h("button", { class: "krow" + (hsel === p.id ? " on" : ""), type: "button", onclick: () => { hsel = hsel === p.id ? null : p.id; sheetScroll = 0; render(); } },
+        h("span", { class: "rk", text: fmt(rankOf.get(p.id)) }), h("span", { class: "nm", text: p.name }),
+        lim > 0 ? h("span", { class: "tchip" + (n >= lim ? " full" : ""), text: `${fmt(n)}/${fmt(lim)}` }) : h("span", {}),
+        h("span", { class: "sc", text: fmt(p.score) }), h("div", { class: "bar" }, h("i", { style: `width:${pct}%` }))));
+    });
+  };
+  const inp = h("input", { type: "search", value: hq, placeholder: "دوّر على اسم", autocomplete: "off", "aria-label": "بحث عن متسابق", oninput: (e) => { hq = e.target.value; paint(); } });
+  paint();
+  const rank = h("section", { class: "card lv-rank" }, h("h2", { text: "الترتيب اللايف" }), h("div", { class: "form" }, inp, list,
+    h("p", { class: "hint", text: "اضغط على أي اسم تفتح ورقته وتعلّم أو تشيل أي مهمة. الرقم الصغير هو مهام النهاردة." })));
+  const hp = hsel && d.players.find((x) => x.id === hsel);
+  const side = h("div", { class: "lv-side" }, hp ? h("div", { class: "scrim", onclick: () => { hsel = null; render(); } }) : null, hp ? kidSheet(d, hp, rankOf.get(hsel)) : null, adminFeed());
+  return h("div", { class: "lvg" }, rank, side, previewCard(d));
+}
+function kidSheet(d, p, rk) {
+  const s = d.settings, minP = s.minPoints || 0, lim = s.maxPerDay !== undefined ? s.maxPerDay : 2;
+  const todayN = p.done.filter((x) => dayOfMs(x.at) === dayOfMs(Date.now())).length;
+  const locked = !!(s.waiting || s.lock);
+  const done = new Map(p.done.map((x) => [x.t, x]));
+  const pct = minP > 0 ? Math.min(100, Math.round(p.score / minP * 100)) : 0;
+  const el = h("section", { class: "sheet", role: "dialog", "aria-label": `ورقة ${p.name}`, onscroll: (e) => { sheetScroll = e.target.scrollTop; } },
+    h("div", { class: "grip" }),
+    h("div", { class: "sh-top" }, h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `المركز ${fmt(rk)}` })), h("div", { class: "sh-sc" }, h("b", { text: fmt(p.score) }), h("small", { text: minP > 0 ? `من ${fmt(minP)}` : "درجة" }))),
+    h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })),
+    h("p", { class: "hint", text: locked ? "المسابقة مقفولة دلوقتي، مفيش تعديل." : lim > 0 ? `النهاردة ${fmt(todayN)} من ${fmt(lim)}. المسئول معفي من الحد.` : "من غير حد يومي." }),
+    h("b", { text: "المهام" }),
+    ...d.tasks.map((t) => {
+      const x = done.get(t.id), on = x !== undefined;
+      return h("label", { class: "chk" },
+        h("input", { type: "checkbox", checked: on, disabled: locked, onchange: async (e) => {
+          const want = e.target.checked, box = e.target;
+          if (!(await call(api.board.confirm, { code: session.code, by: session.name, playerId: p.id, taskId: t.id, done: want }, want ? "اتأكدت ✓" : "اتلغت"))) box.checked = !want;
+        } }),
+        h("span", {}, t.title, on ? h("small", { text: `أكّدها ${x.by} · ${ago(x.at)}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
+    }),
+    h("button", { class: "btn primary", type: "button", text: "تمام", onclick: () => { hsel = null; render(); } }));
+  requestAnimationFrame(() => { el.scrollTop = sheetScroll; });
+  return el;
+}
+function adminFeed() {
+  const rows = (logData || []).slice(0, 5);
+  return h("section", { class: "card feed" }, h("h2", { text: "آخر ما حصل" }), h("div", { class: "form" },
+    logData === null ? h("div", { class: "empty", text: "بيحمّل…" }) : rows.length ? null : h("div", { class: "empty", text: "لسه مفيش نشاط." }),
+    ...rows.map((l) => {
+      const add = l.action === "add";
+      let side;
+      if (l.current === null) side = h("span", { class: "hint", text: "اتمسح" });
+      else if ((add && l.current === false) || (!add && l.current === true)) side = h("span", { class: "hint", text: add ? "اتلغت" : "متأكدة" });
+      else side = h("button", { class: "btn small" + (add ? "" : " gold"), type: "button", text: add ? "تراجع" : "رجّعها", onclick: () => call(api.admin.restoreLog, { code: session.code, logId: l.id, by: session.name }, add ? "اتلغى" : "اترجعت") });
+      return h("div", { class: "logrow " + (add ? "ad" : "rm") }, h("div", { class: "grow" },
+        h("div", {}, h("b", { text: l.by }), ` ${add ? "أكّد" : "شال"} «${l.task}» ${add ? "لـ" : "من"} `, h("b", { text: l.player })), h("small", { class: "hint", text: ago(l.at) })), side);
+    }),
+    h("button", { class: "adm-row", type: "button", onclick: () => go("log") }, h("span", { class: "grow", text: "كل السجل" }), h("span", { class: "chev", text: "‹" }))));
+}
+function previewCard(d) {
+  const s = d.settings, th = effectiveTheme();
+  const top = [...d.players].filter((p) => p.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+  return h("aside", { class: "lv-prev", "aria-label": "معاينة الصفحة العامة" },
+    h("div", { class: "pv-h" }, h("b", { text: "معاينة الصفحة العامة" }), h("span", { class: "pv-live", text: "لايف" })),
+    h("div", { class: "pv" }, h("div", { class: "pv-top" }, h("b", { text: th.siteTitle || "لوحة الصدارة" }), h("small", { text: s.lock ? `${s.lock.name} وصل 🎉` : `${s.prize || ""} · ${cdText(s.deadline)}` })),
+      ...(top.length ? top.map((p, i) => h("div", { class: "pv-r" }, h("span", { class: "rk", text: fmt(i + 1) }), h("span", { class: "nm", text: p.name }), h("b", { text: fmt(p.score) }))) : [h("p", { class: "note", text: "لسه مفيش درجات." })])));
+}
 function homeTab(d) {
   const s = d.settings;
   if (!s) return [stateCard("لسه ما اتجهّزتش. افتح «المسابقة» ← «المهام» وابدأ بالمهام الجاهزة."), h("button", { class: "btn primary", type: "button", text: "افتح المهام", onclick: () => go("tasks") })];
@@ -946,9 +1035,8 @@ function homeTab(d) {
   let badge, big, body, action;
   if (wt) {
     badge = "مستنية البداية"; big = "المسابقة الجديدة لسه ما بدأتش";
-    body = h("p", { class: "sub", text: `اكتب المهام الجديدة (${fmt(d.tasks.length)} مهمة دلوقتي) وظبّط الجايزة والموعد، وبعدين ابدأ.` });
-    action = h("div", { class: "two" },
-      h("button", { class: "btn gold", type: "button", text: "ابدأ المسابقة", onclick: async () => { await call(api.admin.startContest, { code: session.code }, "بدأت المسابقة الجديدة"); render(); } }),
+    body = h("p", { class: "sub", text: `اكتب المهام الجديدة (${fmt(d.tasks.length)} مهمة دلوقتي) وظبّط الجايزة، وحط مدة المسابقة تحت وابدأ.` });
+    action = h("div", { class: "grid1" }, startBox(),
       h("button", { class: "btn ghost", type: "button", text: "جهّز المهام", onclick: () => go("tasks") }));
   } else if (lk) {
     badge = "اتقفلت"; big = `${lk.name} وصل 🎉`;
@@ -967,7 +1055,7 @@ function homeTab(d) {
   return [
     h("section", { class: "adm-hero" }, h("div", { class: "top" }, h("span", { text: label }), h("span", { class: "badge", text: badge })),
       h("div", { class: "big", text: big }), body, action),
-    stepper(wt, lk),
+    wt ? null : liveBoard(d),
     h("div", { class: "tiles" },
       tile("contest", "trophy", "المسابقة", "مهام · جايزة · حد يومي"),
       tile("players", "people", "المتسابقين", `${fmt(d.players.length)} اسم · إضافة واستيراد`),
@@ -1046,7 +1134,7 @@ function adminView() {
   const d = data;
   const page = h("div", { class: "adm" + (role === "admin" ? " has-side" : "") });
   if (role === "admin") page.appendChild(admSide());
-  const col = h("div", { class: "adm-col" });
+  const col = h("div", { class: "adm-col" + (tab === "home" ? " home" : "") });
   col.appendChild(admBar());
   const main = h("main", { class: "adm-main" + (tab === "contest" ? " wide2" : "") });
   const noSetup = () => [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من «المسابقة» ← المهام.")];

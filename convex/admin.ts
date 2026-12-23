@@ -424,13 +424,15 @@ export const startNewContest = mutation({
 
 // المسئول يبدأ المسابقة الجديدة بعد ما يكتب المهام: الصفحة العامة بتتحوّل للمسابقة الجديدة
 export const startContest = mutation({
-  args: { code: v.string() },
+  args: { code: v.string(), deadline: v.optional(v.number()) },
   handler: async (ctx, a) => {
     await requireAdmin(ctx, a.code);
     const s = await ensureSettings(ctx);
     if (!s.waiting) throw new ConvexError("المسابقة شغّالة بالفعل");
     if (!(await ctx.db.query("tasks").first())) throw new ConvexError("اكتب مهام المسابقة الجديدة الأول من تبويب المهام");
-    await ctx.db.patch(s._id, { waiting: undefined, lock: undefined, lastResult: undefined });
+    if (a.deadline !== undefined && a.deadline <= Date.now()) throw new ConvexError("الموعد النهائي لازم يكون في المستقبل");
+    // بدء المسابقة بيشغّل العدّاد: لو اتحدد موعد جديد بيتحفظ، وإلا الموعد القديم (لو متظبط من الإعدادات) هو اللي يمشي
+    await ctx.db.patch(s._id, { waiting: undefined, lock: undefined, lastResult: undefined, ...(a.deadline !== undefined ? { deadline: a.deadline } : {}) });
   },
 });
 
