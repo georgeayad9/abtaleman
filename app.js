@@ -1017,6 +1017,20 @@ function admNav() {
   return h("nav", { class: "adm-nav", "aria-label": "التنقل" }, item("home", "home", "الرئيسية"),
     h("button", { class: "nv-main", type: "button", onclick: () => go("confirm") }, ico(ICONS.check), "تأكيد المهام"), item("more", "menu", "القائمة"));
 }
+function admSide() {
+  const th = effectiveTheme();
+  const act = tab === "tasks" ? "contest" : tab;
+  const it = (key, icon, label, cls) => h("button", { class: "sd" + (act === key ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => go(key) }, ico(ICONS[icon]), label);
+  return h("aside", { class: "adm-side", "aria-label": "القائمة الجانبية" },
+    h("div", { class: "sd-head" }, h("img", { class: "logo-s", src: th.logoUrl || "logo.png", alt: "" }), h("b", { text: "لوحة الخدام" })),
+    it("home", "home", "الرئيسية"), it("confirm", "check", "تأكيد المهام", "main"),
+    h("div", { class: "sd-sep", text: "المسابقة" }),
+    it("contest", "trophy", "المسابقة"), it("players", "people", "المتسابقين"), it("results", "chart", "النتايج والدوري"), it("log", "clock", "سجل النشاط"),
+    h("div", { class: "sd-sep", text: "أخرى" }),
+    it("present", "screen", "العرض والتحميل"), it("theme", "brush", "المظهر"), it("backup", "save", "النسخ والأرشيف"), it("codes", "key", "الأكواد"),
+    h("a", { class: "sd link", href: "#", text: "الصفحة العامة" }),
+    h("button", { class: "sd", type: "button", text: "خروج", onclick: () => { session = null; tab = "home"; saveSession(); watchRole(); render(); } }));
+}
 function adminView() {
   const wrap = h("div", {});
   if (!session) {
@@ -1030,16 +1044,19 @@ function adminView() {
   }
   if (role !== "admin") tab = "confirm";
   const d = data;
-  const page = h("div", { class: "adm" });
-  page.appendChild(admBar());
-  const main = h("main", { class: "adm-main" });
+  const page = h("div", { class: "adm" + (role === "admin" ? " has-side" : "") });
+  if (role === "admin") page.appendChild(admSide());
+  const col = h("div", { class: "adm-col" });
+  col.appendChild(admBar());
+  const main = h("main", { class: "adm-main" + (tab === "contest" ? " wide2" : "") });
   const noSetup = () => [stateCard("لسه ما اتجهّزتش. المسئول يبدأ من «المسابقة» ← المهام.")];
   const parts = role !== "admin" || tab === "confirm" ? (d.settings ? confirmTab(d) : noSetup())
     : tab === "home" ? homeTab(d) : tab === "contest" ? contestTab(d) : tab === "tasks" ? tasksTab(d) : tab === "players" ? playersTab(d)
     : tab === "results" ? leagueTab(d) : tab === "log" ? logTab(d) : tab === "present" ? presentTab() : tab === "more" ? moreTab()
     : tab === "theme" ? themeTab(d) : tab === "backup" ? backupTab(d) : tab === "codes" ? settingsTab(d) : homeTab(d);
   parts.forEach((x) => x && main.appendChild(x));
-  page.appendChild(main);
+  col.appendChild(main);
+  page.appendChild(col);
   if (role === "admin") page.appendChild(admNav());
   wrap.appendChild(page);
   return wrap;

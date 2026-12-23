@@ -232,3 +232,28 @@ main.adm-main{max-width:640px;padding:8px 16px 120px;gap:14px}
 .adm-nav .nv-main{min-height:56px;padding:0 26px;border:0;border-radius:18px;background:var(--red);color:var(--on-primary);display:flex;align-items:center;gap:8px;font:inherit;font-weight:700;font-size:1rem;cursor:pointer}
 .adm-nav .nv-main .ico{background:transparent;color:var(--gold);width:24px;height:24px}
 .adm-row .grow{flex:1;min-width:0}
+
+.adm-side{display:none}
+.adm-col{min-width:0}
+@media (min-width:960px){
+  .adm.has-side{max-width:none;display:grid;grid-template-columns:260px minmax(0,1fr);align-items:start}
+  .adm-side{display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh;box-sizing:border-box;padding:20px 14px;background:var(--surface);border-inline-end:1px solid var(--line);overflow:auto}
+  .sd-head{display:flex;align-items:center;gap:10px;padding:4px 8px 14px;font-family:var(--display);font-size:1.25rem;color:var(--red)}
+  .sd{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border:0;border-radius:12px;background:transparent;color:var(--ink);font:inherit;font-weight:600;text-align:start;text-decoration:none;cursor:pointer}
+  .sd .ico{width:32px;height:32px;border-radius:10px;background:transparent;color:var(--muted)}
+  .sd:hover{background:var(--gold-tint)}
+  .sd.on{background:var(--gold-tint);color:var(--red)}.sd.on .ico{color:var(--red)}
+  .sd.main{background:var(--red);color:var(--on-primary);margin:4px 0}.sd.main .ico{color:var(--gold)}
+  .sd.link{margin-top:auto;color:var(--muted);font-weight:500}
+  .sd-sep{margin:10px 12px 2px;font-size:.75rem;color:var(--muted);font-weight:700}
+  .adm.has-side .adm-col{max-width:1000px;width:100%;margin:0 auto}
+  .adm.has-side .adm-nav{display:none}
+  .adm.has-side main.adm-main{max-width:none;padding:12px 32px 48px}
+  .adm.has-side .adm-bar{padding:22px 32px 4px}
+  .adm.has-side .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .adm.has-side .adm-hero{padding:28px}
+  .adm.has-side .adm-hero .big{font-size:2.4rem}
+  .adm.has-side main.wide2{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .adm.has-side main.wide2>.stepper{grid-column:1/-1}
+  .adm.has-side main.adm-main .two{grid-template-columns:1fr 1fr}
+}
