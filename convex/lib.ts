@@ -47,12 +47,14 @@ export async function requireStaff(
   return r;
 }
 
-// مفتاح اليوم بتوقيت القاهرة (لو الـ Intl مش متاح بنستخدم UTC+2)
+// اليوم بيبدأ الساعة ٤ الفجر بتوقيت القاهرة (اللي بيأكّد بعد نص الليل لسه محسوب على اليوم اللي فات)
+export const DAY_START_HOUR = 4;
 export function dayKey(ms: number): string {
+  const shifted = ms - DAY_START_HOUR * 3600 * 1000;
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(shifted));
   } catch {
-    return new Date(ms + 2 * 3600 * 1000).toISOString().slice(0, 10);
+    return new Date(shifted + 2 * 3600 * 1000).toISOString().slice(0, 10);
   }
 }
 

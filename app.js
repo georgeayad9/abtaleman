@@ -489,8 +489,9 @@ function confirmTab(d) {
   const done = new Map(p.done.map((x) => [x.t, x.by]));
   const lk = d.settings && d.settings.lock;
   const lim = d.settings && d.settings.maxPerDay !== undefined ? d.settings.maxPerDay : 2;
-  const today = new Date().toLocaleDateString("en-CA");
-  const todayN = p.done.filter((x) => new Date(x.at).toLocaleDateString("en-CA") === today).length;
+  const dayOf = (ms) => new Date(ms - 4 * 36e5).toLocaleDateString("en-CA"); // اليوم بيبدأ ٤ الفجر
+  const today = dayOf(Date.now());
+  const todayN = p.done.filter((x) => dayOf(x.at) === today).length;
   const capped = role !== "admin" && lim > 0 && todayN >= lim;
   const bar = h("div", { class: "stickybar" }, h("div", { class: "kid" },
     h("div", { class: "grow" }, h("b", { text: p.name }), h("small", { text: `${fmt(p.score)} درجة · ${fmt(done.size)} من ${fmt(d.tasks.length)} مهمة` + (role !== "admin" && lim > 0 ? ` · النهاردة ${fmt(todayN)} من ${fmt(lim)}` : "") })),
@@ -506,7 +507,7 @@ function confirmTab(d) {
         } }),
         h("span", {}, t.title, on && by ? h("small", { text: `أكّدها ${by}` }) : null), h("span", { class: "pts", text: fmt(t.points) }));
     }));
-  return [d.settings && d.settings.waiting ? waitWarn() : null, lk ? lockWarn(d) : null, capped ? h("div", { class: "warn", role: "alert", text: `الولد ده اتأكّدله ${fmt(todayN)} مهمة النهاردة، وهو الحد الأقصى. كمّل بكرة.` }) : null, undoBar(), bar, card];
+  return [d.settings && d.settings.waiting ? waitWarn() : null, lk ? lockWarn(d) : null, capped ? h("div", { class: "warn", role: "alert", text: `الولد ده اتأكّدله ${fmt(todayN)} مهمة النهاردة، وهو الحد الأقصى. كمّل بكرة (اليوم بيبدأ ٤ الفجر).` }) : null, undoBar(), bar, card];
 }
 function waitWarn() {
   return h("div", { class: "warn", role: "alert", text: "المسابقة الجديدة لسه ما بدأتش. المسئول هو اللي بيدوس «ابدأ المسابقة» بعد ما يكتب المهام." });
